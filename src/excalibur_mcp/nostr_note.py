@@ -23,13 +23,9 @@ from __future__ import annotations
 
 import time
 
+from tollbooth.npub import npub_to_hex
+
 _KIND_TEXT_NOTE = 1
-
-
-def _npub_to_hex(npub: str) -> str:
-    from pynostr.key import PublicKey  # type: ignore[import-untyped]
-
-    return PublicKey.from_npub(npub).hex()
 
 
 def _compose_content(message: str, author_npub: str) -> str:
@@ -56,7 +52,9 @@ def build_note_event(message: str, author_npub: str) -> tuple[dict, str]:
     from pynostr.event import Event  # type: ignore[import-untyped]
     from pynostr.key import PrivateKey  # type: ignore[import-untyped]
 
-    author_hex = _npub_to_hex(author_npub)
+    # strict=False is pynostr's plain decode, as before; publish_note turns its
+    # error into the patron's "Invalid author npub" message.
+    author_hex = npub_to_hex(author_npub, strict=False)
 
     scribe = PrivateKey()  # fresh ephemeral keypair, one per note
     scribe_pub_hex = scribe.public_key.hex()

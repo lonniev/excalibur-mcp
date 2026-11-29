@@ -1,0 +1,1 @@
+- A scribed Nostr note reads its author npub with the wheel's `tollbooth.npub.npub_to_hex` instead of a private copy. The `p` tag and every error a patron sees are unchanged.
