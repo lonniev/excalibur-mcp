@@ -100,7 +100,7 @@ function TopBar() {
 function Footer({ status }: { status: ServiceStatus | null }) {
   const t = useT();
   return (
-    <footer className="border-t border-stone-100 px-4 py-3 text-center text-xs text-stone-400 dark:border-zinc-900 dark:text-zinc-600 space-y-0.5">
+    <footer className="border-t border-stone-100 px-4 pt-3 pb-12 text-center text-xs text-stone-400 dark:border-zinc-900 dark:text-zinc-600 space-y-0.5">
       <div>
         {t("ui.app.footerVersion", { version: __APP_VERSION__ })} · {__BUILD_COMMIT__}
         {status?.version && ` · MCP ${status.version}`}
