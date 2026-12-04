@@ -797,6 +797,7 @@ export const en = {
   // {{version}} is the site's version number, e.g. 3.7.2.
   "ui.app.footerVersion": "eXcalibur Posts Manager v{{version}}",
   "ui.app.footerMonetized": "Monetized with <tollbooth>Tollbooth DPYC™</tollbooth> · Apache-2.0 · Patent Pending (US Prov. 64/045,999)",
+  "ui.app.footerAffiliation": "Not affiliated with or endorsed by X Corp.",
 
   // Nav.tsx
   "ui.calendarPage.title": "Calendar",

@@ -694,6 +694,7 @@ const words: Translation = {
   "ui.app.postsManager": "帖子管理器",
   "ui.app.footerVersion": "eXcalibur 帖子管理器 v{{version}}",
   "ui.app.footerMonetized": "由 <tollbooth>Tollbooth DPYC™</tollbooth> 实现变现 · Apache-2.0 · 专利申请中（US Prov. 64/045,999）",
+  "ui.app.footerAffiliation": "与 X Corp. 无关联，亦未经其背书。",
 
   "ui.calendarPage.title": "日历",
   "ui.calendarPage.intro": "你的帖子何时发出，按天显示，时区为 {{zone}}。已暂停的帖子会显示恢复后将发出的日子。",
