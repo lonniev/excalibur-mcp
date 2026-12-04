@@ -334,6 +334,9 @@ Lonnie VanZandt. See the
 [TRADEMARKS.md](https://github.com/lonniev/dpyc-community/blob/main/TRADEMARKS.md)
 in the dpyc-community repository for usage guidelines.
 
+X is a trademark of X Corp. eXcalibur is an independent integration, not
+affiliated with or endorsed by X Corp.
+
 ## License
 
 Apache License 2.0 -- see [LICENSE](LICENSE) for details.

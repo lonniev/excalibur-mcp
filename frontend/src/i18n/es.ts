@@ -773,6 +773,7 @@ const words: Translation = {
   // {{version}} is the site's version number, e.g. 3.7.2.
   "ui.app.footerVersion": "eXcalibur Posts Manager v{{version}}",
   "ui.app.footerMonetized": "Monetizado con <tollbooth>Tollbooth DPYC™</tollbooth> · Apache-2.0 · Patente en trámite (US Prov. 64/045,999)",
+  "ui.app.footerAffiliation": "No está afiliado ni respaldado por X Corp.",
 
   // Nav.tsx
   "ui.calendarPage.title": "Calendario",

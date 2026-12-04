@@ -122,6 +122,7 @@ function Footer({ status }: { status: ServiceStatus | null }) {
           }}
         />
       </div>
+      <div>{t("ui.app.footerAffiliation")}</div>
     </footer>
   );
 }

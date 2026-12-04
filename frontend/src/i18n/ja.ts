@@ -725,6 +725,7 @@ const words: Translation = {
   "ui.app.postsManager": "Posts Manager",
   "ui.app.footerVersion": "eXcalibur Posts Manager v{{version}}",
   "ui.app.footerMonetized": "<tollbooth>Tollbooth DPYC™</tollbooth> で収益化 · Apache-2.0 · 特許出願中（US Prov. 64/045,999）",
+  "ui.app.footerAffiliation": "X Corp. とは提携しておらず、その後援も受けていません。",
 
   // Nav.tsx
   "ui.calendarPage.title": "カレンダー",
