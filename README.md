@@ -77,7 +77,7 @@ your balance and tranche expiry. Top up via `excalibur_purchase_credits`.
 
 Standard DPYC(TM) tools are registered by `register_standard_tools()` from
 [tollbooth-dpyc](https://github.com/lonniev/tollbooth-dpyc). These include
-session management, credit operations, Secure Courier, pricing, notarization,
+session management, credit operations, Secure Courier, pricing,
 and Oracle delegation. Each tool is identified by a deterministic UUID v5.
 
 | Category | Tools |
@@ -87,7 +87,6 @@ and Oracle delegation. Each tool is identified by a deterministic UUID v5.
 | Npub Proof | `request_npub_proof`, `receive_npub_proof`, `check_proof_status`, `held_identities` |
 | Purchase & Coupons | `purchase_credits`, `check_payment`, `mint_coupon`, `list_coupons`, `update_coupon`, `delete_coupon`, `redeem_coupon`, `list_my_coupons`, `forget_coupon` |
 | Pricing & Constraints | `get_pricing_model`, `set_pricing_model`, `reset_pricing_model`, `list_constraint_types`, `list_canonical_identities` |
-| Notarization | `notarize_ledger`, `list_notarizations`, `get_notarization_proof` |
 | Onboarding & Adoption | `get_operator_onboarding_status`, `get_patron_onboarding_status`, `request_adoption`, `adoption_status`, `restore_neon_schema` |
 | Nostr & Diagnostics | `get_nostr_profile`, `publish_nostr_profile`, `request_echo`, `report_issue` |
 | OAuth (X) | `begin_oauth`, `check_oauth_status` |
