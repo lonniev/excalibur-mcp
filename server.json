@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.lonniev/excalibur-mcp",
+  "name": "com.tollbooth-dpyc/excalibur-mcp",
   "title": "eXcalibur",
   "description": "eXcalibur — post formatted content to X (Twitter), a Tollbooth DPYC™ Operator",
   "websiteUrl": "https://excalibur.tollbooth-dpyc.com",

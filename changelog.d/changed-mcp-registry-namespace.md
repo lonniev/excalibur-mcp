@@ -1,0 +1,1 @@
+- The Official MCP Registry name is `com.tollbooth-dpyc/excalibur-mcp`. A `v*` tag asks the fleet publisher to publish it.
