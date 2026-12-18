@@ -33,7 +33,7 @@ export default defineConfig({
       mcpUrl: "https://excalibur-mcp.fastmcp.app/mcp",
       toolPrefix: "excalibur",
       source: "https://github.com/lonniev/excalibur-mcp",
-      registryName: "io.github.lonniev/excalibur-mcp",
+      registryName: "com.tollbooth-dpyc/excalibur-mcp",
       body: "agent-guide.md",
     }),
   ],
