@@ -1,11 +1,10 @@
 // eXcalibur's top bar: the package's SiteNav (the pages, the phone menu, the
 // account menu) in eXcalibur's look, with the one thing only this site keeps
-// there — the credit balance, re-read on every page change (a free call).
+// there — the credit balance, from the page-wide store Wallet also writes.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { checkBalance } from "@tollbooth-dpyc/web";
-import { SiteNav, matchesPath, useAppShell, useLanguageLocale, type SiteNavItem } from "@tollbooth-dpyc/web/react";
+import { SiteNav, matchesPath, useAppShell, useBalance, useLanguageLocale, type SiteNavItem } from "@tollbooth-dpyc/web/react";
 import { balanceChip, navStyles } from "../lib/packageStyles";
 import { useT } from "../i18n";
 
@@ -29,17 +28,19 @@ export default function Nav() {
   ];
   const { session } = useAppShell();
   const { pathname } = useLocation();
-  const [balance, setBalance] = useState<number | null>(null);
+  const { sats, refresh } = useBalance();
+  const seenPath = useRef<string | null>(null);
 
+  // Spending on another page does not publish a new figure. Re-read when the
+  // route changes, except the first mount (`useBalance` already loaded) and
+  // `/wallet`, where Wallet itself reads fresh — a second force here would
+  // double-fetch.
   useEffect(() => {
-    let live = true;
-    checkBalance()
-      .then((b) => live && setBalance(b.balance_api_sats ?? null))
-      .catch(() => live && setBalance(null));
-    return () => {
-      live = false;
-    };
-  }, [pathname]);
+    const previous = seenPath.current;
+    seenPath.current = pathname;
+    if (previous === null || pathname === "/wallet") return;
+    void refresh();
+  }, [pathname, refresh]);
 
   return (
     <SiteNav
@@ -58,7 +59,7 @@ export default function Nav() {
       )}
       trailing={
         <Link to="/wallet" className={balanceChip} title={t("ui.nav.creditBalance")}>
-          {balance === null ? t("ui.nav.balanceUnknown") : t("ui.nav.balance", { sats: balance.toLocaleString(locale) })}
+          {sats === null ? t("ui.nav.balanceUnknown") : t("ui.nav.balance", { sats: sats.toLocaleString(locale) })}
         </Link>
       }
       account={{ npub: session.npub, links: accountLinks, onSignOut: session.signOut }}
