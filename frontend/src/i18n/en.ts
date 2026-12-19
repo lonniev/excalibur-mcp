@@ -987,6 +987,16 @@ export const en = {
   "ui.tweetPreviewModal.view": "View on X",
   "ui.tweetPreviewModal.open": "Open on X",
 
+  // lib/tiles.tsx — X-influencer names on Wallet top-up tiles and credit tranches.
+  // Short enough to sit on a compact tile.
+  "lib.tiles.spark": "Spark",
+  "lib.tiles.thread": "Thread",
+  "lib.tiles.reach": "Reach",
+  "lib.tiles.viral": "Viral",
+  "lib.tiles.mainstage": "Mainstage",
+  // A credit tranche whose amount is not one of the five preset top-ups.
+  "lib.tiles.quote": "Quote",
+
   // lib/mcp.ts — fallbacks when the server sends no message of its own
   "lib.mcp.resolveFailed": "The resolve failed — your fare was refunded.",
   "lib.mcp.resolveExpired": "The resolve claim expired — try again.",

@@ -73,6 +73,82 @@
 :root {
   --tb-wallet-gap: 1.25rem;
   --tb-wallet-figure: var(--tb-ink);
+  --tb-tile-chosen-bg: color-mix(in srgb, var(--tb-accent) 16%, var(--tb-tile-bg));
+  --tb-tile-chosen-line: var(--tb-accent);
+}
+
+/* Amount tiles: compact, amber marks, names that stay on one line until the
+   tile itself is narrow. Layout stays in wallet.css. */
+.tb-wallet-tile {
+  gap: 0.5rem;
+  min-height: 3.75rem;
+  padding: 0.45rem 0.6rem;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.tb-wallet-tile:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--tb-accent) 45%, var(--tb-tile-line));
+}
+.tb-wallet-tile:nth-child(1) { --tb-tile-bg: color-mix(in srgb, var(--tb-accent) 4%, var(--tb-surface-2)); }
+.tb-wallet-tile:nth-child(2) { --tb-tile-bg: color-mix(in srgb, var(--tb-accent) 7%, var(--tb-surface-2)); }
+.tb-wallet-tile:nth-child(3) { --tb-tile-bg: color-mix(in srgb, var(--tb-accent) 10%, var(--tb-surface-2)); }
+.tb-wallet-tile:nth-child(4) { --tb-tile-bg: color-mix(in srgb, var(--tb-accent) 13%, var(--tb-surface-2)); }
+.tb-wallet-tile:nth-child(5) { --tb-tile-bg: color-mix(in srgb, var(--tb-accent) 16%, var(--tb-surface-2)); }
+.tb-wallet-tile:nth-child(6) { border-style: dashed; }
+.tb-wallet-tile-mark,
+.tb-wallet-tranche-mark {
+  color: var(--tb-accent);
+}
+.tb-wallet-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  color: var(--color-amber-700);
+  background: color-mix(in srgb, var(--tb-accent) 14%, transparent);
+}
+:root.dark .tb-wallet-mark {
+  color: var(--color-amber-400);
+  background: color-mix(in srgb, var(--tb-accent) 18%, transparent);
+}
+.tb-wallet-mark-soon {
+  width: auto;
+  min-width: 1.75rem;
+  padding-inline: 0.2rem;
+  border-radius: 0.55rem;
+}
+.tb-wallet-mark-hourglass {
+  color: var(--tb-warn-ink);
+}
+.tb-wallet-tile-name {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  color: var(--tb-muted);
+  overflow-wrap: anywhere;
+}
+.tb-wallet-tile[aria-pressed="true"] .tb-wallet-tile-name {
+  color: var(--tb-accent);
+}
+.tb-wallet-tile-sats {
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+.tb-wallet-tranche-name {
+  color: var(--tb-ink);
+}
+@media (max-width: 24rem) {
+  .tb-wallet-tile { padding: 0.4rem 0.5rem; }
+  .tb-wallet-mark { width: 1.5rem; height: 1.5rem; }
+  .tb-wallet-tile-name { font-size: 0.625rem; letter-spacing: 0.03em; }
+  .tb-wallet-tile-sats { font-size: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tb-wallet-tile { transition: none; }
 }
 
 /* The Calendar page: the package's MonthCalendar in eXcalibur's look. */

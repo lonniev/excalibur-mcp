@@ -948,6 +948,14 @@ const words: Translation = {
   "ui.tweetPreviewModal.view": "X पर देखो",
   "ui.tweetPreviewModal.open": "X पर खोलो",
 
+  // lib/tiles.tsx — Wallet टाइल पर X इन्फ्लुएंसर नाम। मूल वक्ता से जाँच करवाएँ।
+  "lib.tiles.spark": "चिंगारी",
+  "lib.tiles.thread": "थ्रेड",
+  "lib.tiles.reach": "पहुँच",
+  "lib.tiles.viral": "वायरल",
+  "lib.tiles.mainstage": "मंच",
+  "lib.tiles.quote": "उद्धरण",
+
   // lib/mcp.ts — fallbacks when the server sends no message of its own
   "lib.mcp.resolveFailed": "रिज़ॉल्व नहीं हुआ — तुम्हारा किराया लौटा दिया गया।",
   "lib.mcp.resolveExpired": "रिज़ॉल्व का दावा पुराना हो गया — फिर कोशिश करो।",
