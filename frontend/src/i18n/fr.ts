@@ -884,6 +884,14 @@ const words: Translation = {
   "ui.tweetPreviewModal.view": "Voir sur X",
   "ui.tweetPreviewModal.open": "Ouvrir sur X",
 
+  // lib/tiles.tsx — noms d'influenceur X sur les tuiles Wallet. À faire relire.
+  "lib.tiles.spark": "Étincelle",
+  "lib.tiles.thread": "Fil",
+  "lib.tiles.reach": "Portée",
+  "lib.tiles.viral": "Viral",
+  "lib.tiles.mainstage": "Grande scène",
+  "lib.tiles.quote": "Citation",
+
   // lib/mcp.ts — fallbacks when the server sends no message of its own
   "lib.mcp.resolveFailed": "L'exécution a échoué — ton tarif a été remboursé.",
   "lib.mcp.resolveExpired": "La demande d'exécution a expiré — réessaie.",

@@ -838,6 +838,14 @@ const words: Translation = {
   "ui.tweetPreviewModal.view": "在 X 上查看",
   "ui.tweetPreviewModal.open": "在 X 上打开",
 
+  // lib/tiles.tsx — Wallet 充值档位的 X 创作者名称。请母语者核对。
+  "lib.tiles.spark": "火花",
+  "lib.tiles.thread": "串帖",
+  "lib.tiles.reach": "扩散",
+  "lib.tiles.viral": "爆款",
+  "lib.tiles.mainstage": "主舞台",
+  "lib.tiles.quote": "引用",
+
   "lib.mcp.resolveFailed": "解析失败——你的费用已退还。",
   "lib.mcp.resolveExpired": "解析请求已过期——请再试一次。",
   "lib.mcp.resolveTimedOut": "等待动态块解析超时。",
