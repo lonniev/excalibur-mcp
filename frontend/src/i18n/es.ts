@@ -958,6 +958,14 @@ const words: Translation = {
   "ui.tweetPreviewModal.view": "Ver en X",
   "ui.tweetPreviewModal.open": "Abrir en X",
 
+  // lib/tiles.tsx — nombres de influencer de X en las teselas de Wallet. Revisar con un hablante nativo.
+  "lib.tiles.spark": "Chispa",
+  "lib.tiles.thread": "Hilo",
+  "lib.tiles.reach": "Alcance",
+  "lib.tiles.viral": "Viral",
+  "lib.tiles.mainstage": "Escenario",
+  "lib.tiles.quote": "Cita",
+
   // lib/mcp.ts — fallbacks when the server sends no message of its own
   "lib.mcp.resolveFailed": "La resolución falló; se te devolvió la tarifa.",
   "lib.mcp.resolveExpired": "La reserva para resolver venció; inténtalo de nuevo.",

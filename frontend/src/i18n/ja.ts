@@ -880,6 +880,14 @@ const words: Translation = {
   "ui.tweetPreviewModal.view": "X で見る",
   "ui.tweetPreviewModal.open": "X で開く",
 
+  // lib/tiles.tsx — Wallet のタイルに載せる X インフルエンサー名。ネイティブ確認待ち。
+  "lib.tiles.spark": "スパーク",
+  "lib.tiles.thread": "スレッド",
+  "lib.tiles.reach": "リーチ",
+  "lib.tiles.viral": "バイラル",
+  "lib.tiles.mainstage": "メインステージ",
+  "lib.tiles.quote": "引用",
+
   // lib/mcp.ts
   "lib.mcp.resolveFailed": "解決に失敗しました。料金は返金されました。",
   "lib.mcp.resolveExpired": "解決の受付が期限切れになりました。もう一度お試しください。",
