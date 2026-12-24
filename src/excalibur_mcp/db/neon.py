@@ -42,6 +42,7 @@ _DOMAIN_TABLES: tuple[str, ...] = (
         "conversations",
         "conversation_runs",
         "conversation_hits",
+        "nostr_agents",
     )
 
 
@@ -191,6 +192,17 @@ async def _ensure_domain_schema(vault: Any) -> None:
         # and partial so the common tick is an index-only scan.
         f"CREATE INDEX IF NOT EXISTS posts_resolved_due_idx ON {t('posts')} "
         "(publish_at) WHERE status = 'resolved'",
+
+        # Where this firing reached Nostr, when the post's channels include it.
+        # `nostr_event_id` is the main event (the kind-30023 article, or the
+        # kind-1 note); `nostr_naddr` is set only for an article and is what a
+        # reader pastes into a client. `nostr_published_at` is the FIRST publish
+        # — NIP-23 keeps it across edits, so a re-send reuses it. `nostr_relays`
+        # is the per-relay accept/reject of the last publish, shown as reach.
+        f"ALTER TABLE {t('posts')} ADD COLUMN IF NOT EXISTS nostr_event_id TEXT",
+        f"ALTER TABLE {t('posts')} ADD COLUMN IF NOT EXISTS nostr_naddr TEXT",
+        f"ALTER TABLE {t('posts')} ADD COLUMN IF NOT EXISTS nostr_published_at TIMESTAMPTZ",
+        f"ALTER TABLE {t('posts')} ADD COLUMN IF NOT EXISTS nostr_relays JSONB",
 
         f"CREATE INDEX IF NOT EXISTS posts_owner_idx ON {t('posts')} (npub, status)",
 
@@ -417,6 +429,24 @@ async def _ensure_domain_schema(vault: Any) -> None:
 
         f"CREATE INDEX IF NOT EXISTS conversation_hits_lead_idx "
         f"ON {t('conversation_hits')} (lead_id)",
+
+        # Each patron's labeled Nostr agent (see db/nostr_agents.py). One row per
+        # patron; the private key exists here only as VaultCipher ciphertext.
+        # `pubkey_hex` is UNIQUE so two patrons can never share a signer.
+        f"CREATE TABLE IF NOT EXISTS {t('nostr_agents')} ("
+        "npub TEXT PRIMARY KEY, "
+        "pubkey_hex TEXT NOT NULL UNIQUE, "
+        "nsec_ciphertext TEXT NOT NULL, "
+        "nip05 TEXT, "
+        "name TEXT NOT NULL, "
+        "display_name TEXT NOT NULL, "
+        "about TEXT NOT NULL, "
+        "picture TEXT, "
+        "relays JSONB NOT NULL DEFAULT '[]'::jsonb, "
+        "profile_event_id TEXT, "
+        "relay_list_event_id TEXT, "
+        "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
+        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
 
         # Leads once carried the single query that found them first. Move that
         # into one run per (patron, query) and drop the column. Runs once.

@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS posts (
     last_attempt_detail TEXT,                  -- ...in the words of whatever refused
     template_id   UUID,                        -- sent occurrence → its recurring template's id
     client_req_id TEXT,                        -- idempotency: create dedup + last-applied update id
+    nostr_event_id     TEXT,                   -- main Nostr event of the last publish (article or note)
+    nostr_naddr        TEXT,                   -- NIP-19 naddr when that event is a kind-30023 article
+    nostr_published_at TIMESTAMPTZ,            -- FIRST Nostr publish; NIP-23 keeps it across edits
+    nostr_relays       JSONB,                  -- per-relay accept/reject of the last Nostr publish
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -197,3 +201,23 @@ CREATE TABLE IF NOT EXISTS conversation_hits (
 
 CREATE INDEX IF NOT EXISTS conversation_hits_lead_idx
     ON conversation_hits (lead_id);
+
+-- Each patron's labeled Nostr agent: the stable bot identity eXcalibur signs
+-- Nostr posts with (kind 0 bot: true, NIP-65 relay list). The private key is
+-- stored only as VaultCipher ciphertext sealed under the operator's key; the
+-- plaintext never touches a column, a log, or a tool response.
+CREATE TABLE IF NOT EXISTS nostr_agents (
+    npub                TEXT        PRIMARY KEY,      -- the patron this agent posts for
+    pubkey_hex          TEXT        NOT NULL UNIQUE,  -- the agent's public key (relay allowlist key)
+    nsec_ciphertext     TEXT        NOT NULL,         -- VaultCipher(operator key) of the agent's key
+    nip05               TEXT,                         -- e.g. lonnie-agent@tollbooth-dpyc.org
+    name                TEXT        NOT NULL,
+    display_name        TEXT        NOT NULL,
+    about               TEXT        NOT NULL,         -- always says it is an automated agent
+    picture             TEXT,
+    relays              JSONB       NOT NULL DEFAULT '[]'::jsonb,  -- patron-chosen extra relays
+    profile_event_id    TEXT,                         -- last kind 0 a relay accepted
+    relay_list_event_id TEXT,                         -- last kind 10002 a relay accepted
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

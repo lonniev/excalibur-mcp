@@ -94,6 +94,7 @@ _FULL_COLS = (
     "last_attempt_at, last_attempt_reason, last_attempt_detail, "
     "template_id::text AS template_id, "
     "archived_at, archived_reason, "
+    "nostr_event_id, nostr_naddr, nostr_published_at, nostr_relays, "
     "created_at, updated_at"
 )
 
@@ -1115,6 +1116,35 @@ async def record_occurrence_and_advance(
         occurrence_id,
     )
     return row is not None
+
+
+async def record_nostr_publication(
+    post_id: str,
+    *,
+    event_id: str,
+    naddr: str | None,
+    published_at: str,
+    relays: list[dict[str, Any]],
+) -> None:
+    """Stamp where a post reached Nostr on the row that records the send.
+
+    Written after the send is durable — the one-shot row itself, or a recurring
+    firing's occurrence row — so a relay report can never un-send a post.
+    ``nostr_published_at`` keeps the FIRST publish (COALESCE): NIP-23 pins
+    ``published_at`` across edits, and a re-sent article reuses it.
+    """
+    await execute(
+        """
+        UPDATE posts
+        SET nostr_event_id     = $2,
+            nostr_naddr        = $3,
+            nostr_published_at = COALESCE(nostr_published_at, $4::timestamptz),
+            nostr_relays       = $5::jsonb,
+            updated_at         = NOW()
+        WHERE id = $1::uuid
+        """,
+        post_id, event_id, naddr, published_at, json.dumps(relays),
+    )
 
 
 async def mark_attempt(

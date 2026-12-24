@@ -107,6 +107,33 @@ call with `check_price`. Read and auth tools are free.
 | `get_x_profile` | Fetch the connected X account's handle and name for this patron (free) |
 | `post_nostr_message` | Publish a public Nostr note (kind 1) for your proven npub, signed by an ephemeral scribe key that `p`-tags you |
 
+**Publishing to Nostr (no X required)**
+
+Nostr is a channel of its own: nothing here needs an X account, a tweet, or a
+tweet URL, and links, long-form writing, and commentary about any platform's
+algorithms are all first-class. Posts are signed by your **Nostr agent** — one
+labeled bot keypair per patron, minted by eXcalibur, stored only as ciphertext
+(the wheel's `VaultCipher` under the operator key), and never returned.
+
+| Tool | Description |
+|------|-------------|
+| `provision_nostr_agent` | Create or refresh your agent: publishes its kind-0 profile (NIP-24 `bot: true`, optional NIP-05, an `about` that names your npub) and its NIP-65 relay list with `wss://relay.tollbooth-dpyc.org` first. Returns `agent_npub` and `agent_pubkey_hex` |
+| `get_nostr_agent` | Read your agent's public identity (free) |
+| `publish_nostr_post` | Publish a kind-1 note, or a NIP-23 kind-30023 article plus a kind-1 teaser that embeds it (`nostr:naddr1…` and an `a` tag). Returns `event_id`, `nevent`, `naddr`, and every relay's answer |
+
+The first-party relay accepts writes only from pubkeys published in
+`https://tollbooth-dpyc.org/.well-known/nostr.json`. After provisioning, add
+`agent_pubkey_hex` under a NIP-05 name in `dpyc-community` `infra/nostr.json`;
+until then `first_party_relay.hint` says so and the other relays still carry
+the post.
+
+Stored posts choose their channels in the doc: `"channels": {"x": false,
+"nostr": true}` publishes on Nostr alone (the scheduler never touches X), both
+`true` posts to X and then Nostr, and no `channels` is the X-only post it always
+was. `"nostr": {"kind": 30023, "title", "summary", "teaser", "hashtags",
+"image", "canonical_url", "d"}` shapes the Nostr side. Companion `nostr` blocks
+no longer wait on X: only a block that references `{{tweet_url}}` needs one.
+
 **Stored posts (drafts & scheduling)**
 
 | Tool | Description |

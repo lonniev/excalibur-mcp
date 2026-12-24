@@ -1,0 +1,282 @@
+"""The patron's labeled Nostr agent — sealing, provisioning, announcing, loading.
+
+Real keys and real Schnorr signatures throughout: every announced event is
+verified with pynostr, the sealed key is a real AES-GCM ciphertext from the
+wheel's VaultCipher, and only the two edges are faked — the Neon rows (an
+in-memory store keyed like the table) and the relay fan-out (a recorder that
+answers like relays do).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+from pynostr.event import Event
+from pynostr.key import PrivateKey
+from tollbooth.nostr_publish import PublishReport, RelayResult
+
+from excalibur_mcp import nostr_agent
+
+PATRON = PrivateKey().public_key.bech32()
+OPERATOR_HEX = PrivateKey().hex()
+PRIMAL = "wss://relay.primal.net"
+# The real registry read, kept before the autouse stub below replaces it.
+REAL_REGISTRY_RELAYS = nostr_agent._registry_relays
+DAMUS = "wss://relay.damus.io"
+
+
+class _Runtime:
+    def _get_nsec_hex(self) -> str:
+        return OPERATOR_HEX
+
+
+class _Store:
+    """The nostr_agents table, one row per patron npub, as db.nostr_agents sees it."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.announcements: list[tuple[str, str | None, str | None]] = []
+
+    async def get_agent_sealed(self, npub: str) -> dict[str, Any] | None:
+        row = self.rows.get(npub)
+        return dict(row) if row else None
+
+    async def upsert_agent(self, **fields: Any) -> dict[str, Any]:
+        self.rows[fields["npub"]] = dict(fields)
+        return {k: v for k, v in fields.items() if k != "nsec_ciphertext"}
+
+    async def record_announcements(self, npub: str, *, profile_event_id: str | None,
+                                   relay_list_event_id: str | None) -> None:
+        self.announcements.append((npub, profile_event_id, relay_list_event_id))
+
+
+class _Relays:
+    """Records every published event; `refuse` lists relays that answer OK false."""
+
+    def __init__(self, refuse: dict[str, str] | None = None) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.targets: list[list[str]] = []
+        self.refuse = refuse or {}
+
+    async def __call__(self, event: dict[str, Any], relays: list[str], *a: Any) -> PublishReport:
+        self.events.append(event)
+        self.targets.append(list(relays))
+        results = tuple(
+            RelayResult(relay=url, ok=url not in self.refuse, message=self.refuse.get(url, ""),
+                        error=self.refuse.get(url))
+            for url in relays
+        )
+        ok = sum(r.ok for r in results)
+        return PublishReport(event_id=event["id"], relays=results, succeeded_count=ok,
+                             failed_count=len(results) - ok, any_ok=ok > 0)
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    s = _Store()
+    for name in ("get_agent_sealed", "upsert_agent", "record_announcements"):
+        monkeypatch.setattr(nostr_agent.agents_db, name, getattr(s, name))
+    return s
+
+
+@pytest.fixture(autouse=True)
+def registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """relays.json as the Oracle serves it — primary first, first-party included."""
+    monkeypatch.setattr(nostr_agent, "_registry_relays",
+                        lambda: [nostr_agent.FIRST_PARTY_RELAY, PRIMAL, DAMUS])
+
+
+def _relays(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> _Relays:
+    fake = _Relays(**kw)
+    monkeypatch.setattr(nostr_agent, "publish_event", fake)
+    return fake
+
+
+def _secret_of(store: _Store) -> str:
+    return nostr_agent.unseal(_Runtime(), PATRON, store.rows[PATRON]["nsec_ciphertext"])
+
+
+# -- sealing ---------------------------------------------------------------------
+
+def test_seal_round_trips_and_hides_the_key():
+    secret = PrivateKey().hex()
+    sealed = nostr_agent.seal(_Runtime(), PATRON, secret)
+    assert secret not in sealed
+    assert nostr_agent.unseal(_Runtime(), PATRON, sealed) == secret
+
+
+def test_a_sealed_key_will_not_open_under_another_patron():
+    sealed = nostr_agent.seal(_Runtime(), PATRON, PrivateKey().hex())
+    with pytest.raises(Exception):
+        nostr_agent.unseal(_Runtime(), PrivateKey().public_key.bech32(), sealed)
+
+
+def test_sealing_refuses_without_an_operator_key():
+    class _NoKey:
+        def _get_nsec_hex(self) -> None:
+            return None
+
+    with pytest.raises(RuntimeError):
+        nostr_agent.seal(_NoKey(), PATRON, PrivateKey().hex())
+
+
+# -- validation ------------------------------------------------------------------
+
+@pytest.mark.parametrize("value, expected", [
+    (None, None), ("", None), ("  Lonnie-Agent@Tollbooth-DPYC.org ", "lonnie-agent@tollbooth-dpyc.org"),
+])
+def test_clean_nip05_accepts_and_normalizes(value, expected):
+    assert nostr_agent.clean_nip05(value) == expected
+
+
+@pytest.mark.parametrize("value", ["lonnie", "a b@tollbooth-dpyc.org", "x@nodot", 7])
+def test_clean_nip05_rejects_malformed(value):
+    with pytest.raises(ValueError):
+        nostr_agent.clean_nip05(value)
+
+
+def test_clean_relays_dedupes_and_rejects_non_websocket():
+    assert nostr_agent.clean_relays([f"{PRIMAL}/", PRIMAL, " "]) == [PRIMAL]
+    assert nostr_agent.clean_relays(None) is None
+    with pytest.raises(ValueError):
+        nostr_agent.clean_relays(["https://relay.example.com"])
+    with pytest.raises(ValueError):
+        nostr_agent.clean_relays("wss://one")
+
+
+async def test_publish_relays_puts_first_party_first_then_patron_then_registry(monkeypatch):
+    monkeypatch.setattr(nostr_agent, "_registry_relays", lambda: [PRIMAL, nostr_agent.FIRST_PARTY_RELAY])
+    assert await nostr_agent.publish_relays(["wss://nos.lol", PRIMAL]) == [
+        nostr_agent.FIRST_PARTY_RELAY, "wss://nos.lol", PRIMAL,
+    ]
+
+
+def test_registry_outage_leaves_the_first_party_relay(monkeypatch):
+    from tollbooth import relay_registry
+
+    def _down() -> list[str]:
+        raise relay_registry.RelayRegistryError("cold cache, oracle down")
+
+    monkeypatch.setattr(relay_registry, "get_relays", _down)
+    assert REAL_REGISTRY_RELAYS() == []
+
+
+# -- provisioning ----------------------------------------------------------------
+
+async def test_provision_mints_seals_and_announces_a_labeled_bot(store, monkeypatch):
+    relays = _relays(monkeypatch)
+    out = await nostr_agent.provision(
+        _Runtime(), PATRON, display_name="Lonnie's eXcalibur agent",
+        about="Sound money, options, and Tollbooth notes.",
+        nip05="lonnie-agent@tollbooth-dpyc.org",
+    )
+
+    secret = _secret_of(store)
+    pubkey = PrivateKey.from_hex(secret).public_key
+    assert out["success"] is True and out["created"] is True and out["rotated"] is False
+    assert out["agent_pubkey_hex"] == pubkey.hex()
+    assert out["agent_npub"] == pubkey.bech32()
+    assert out["relays"] == [nostr_agent.FIRST_PARTY_RELAY, PRIMAL, DAMUS]
+    # Stored only sealed; never returned in any form.
+    assert store.rows[PATRON]["nsec_ciphertext"] != secret
+    dumped = json.dumps(out)
+    assert secret not in dumped and "nsec1" not in dumped
+    assert PrivateKey.from_hex(secret).bech32() not in dumped
+
+    profile, relay_list = relays.events
+    for event in (profile, relay_list):
+        assert Event.from_dict(event).verify()
+        assert event["pubkey"] == pubkey.hex()
+    meta = json.loads(profile["content"])
+    assert profile["kind"] == 0
+    assert meta["bot"] is True
+    assert meta["nip05"] == "lonnie-agent@tollbooth-dpyc.org"
+    assert meta["display_name"] == "Lonnie's eXcalibur agent"
+    assert meta["about"].startswith("Sound money, options, and Tollbooth notes.")
+    assert f"on behalf of nostr:{PATRON}" in meta["about"]
+    assert relay_list["kind"] == 10002
+    assert [t[1] for t in relay_list["tags"]] == out["relays"]
+    assert relay_list["tags"][0] == ["r", nostr_agent.FIRST_PARTY_RELAY]
+    assert store.announcements == [(PATRON, profile["id"], relay_list["id"])]
+
+
+async def test_reprovisioning_keeps_the_key_and_the_unchanged_fields(store, monkeypatch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org",
+                                        about="Notes.")
+    second = await nostr_agent.provision(_Runtime(), PATRON, display_name="Renamed")
+    assert second["agent_pubkey_hex"] == first["agent_pubkey_hex"]
+    assert second["created"] is False
+    assert second["nip05"] == "lonnie-agent@tollbooth-dpyc.org"
+    assert store.rows[PATRON]["about"] == "Notes."
+    assert store.rows[PATRON]["display_name"] == "Renamed"
+
+
+async def test_rotate_mints_a_new_key(store, monkeypatch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON)
+    rotated = await nostr_agent.provision(_Runtime(), PATRON, rotate=True)
+    assert rotated["agent_pubkey_hex"] != first["agent_pubkey_hex"]
+    assert rotated["rotated"] is True
+
+
+async def test_first_party_refusal_names_the_allowlist_fix(store, monkeypatch):
+    relays = _relays(monkeypatch, refuse={
+        nostr_agent.FIRST_PARTY_RELAY: "blocked: pubkey not in allowlist",
+    })
+    out = await nostr_agent.provision(_Runtime(), PATRON)
+    first = out["first_party_relay"]
+    assert first["accepted"] is False
+    assert first["error"] == "blocked: pubkey not in allowlist"
+    assert out["agent_pubkey_hex"] in first["hint"]
+    assert "infra/nostr.json" in first["hint"]
+    # The other relays still carried both announcements.
+    assert out["success"] is True and len(relays.events) == 2
+
+
+async def test_no_relay_accepting_records_no_announcement(store, monkeypatch):
+    every = {nostr_agent.FIRST_PARTY_RELAY: "down", PRIMAL: "down", DAMUS: "down"}
+    _relays(monkeypatch, refuse=every)
+    out = await nostr_agent.provision(_Runtime(), PATRON)
+    assert out["success"] is False
+    assert out["profile"]["accepted"] == 0 and out["relay_list"]["accepted"] == 0
+    assert store.announcements == [(PATRON, None, None)]
+
+
+async def test_provision_rejects_bad_input_before_touching_storage(store, monkeypatch):
+    _relays(monkeypatch)
+    with pytest.raises(ValueError):
+        await nostr_agent.provision(_Runtime(), PATRON, nip05="not-a-nip05")
+    with pytest.raises(ValueError):
+        await nostr_agent.provision(_Runtime(), PATRON, about="x" * 601)
+    assert store.rows == {}
+
+
+# -- loading ---------------------------------------------------------------------
+
+async def test_load_signer_is_none_before_provisioning(store):
+    assert await nostr_agent.load_signer(_Runtime(), PATRON) is None
+
+
+async def test_load_signer_unseals_and_never_prints_the_key(store, monkeypatch):
+    _relays(monkeypatch)
+    out = await nostr_agent.provision(_Runtime(), PATRON, relays=["wss://nos.lol"])
+    signer = await nostr_agent.load_signer(_Runtime(), PATRON)
+    assert signer is not None
+    assert signer.pubkey_hex == out["agent_pubkey_hex"]
+    assert signer.secret_hex == _secret_of(store)
+    assert signer.relays[0] == nostr_agent.FIRST_PARTY_RELAY and "wss://nos.lol" in signer.relays
+    assert signer.secret_hex not in repr(signer)
+
+
+def test_public_identity_carries_no_key_material():
+    pubkey = PrivateKey().public_key
+    row = {"pubkey_hex": pubkey.hex(), "nip05": None, "display_name": "eXcalibur agent",
+           "about": "", "picture": None, "relays": [PRIMAL], "nsec_ciphertext": "sealed",
+           "profile_event_id": "e1", "relay_list_event_id": "e2"}
+    out = nostr_agent.public_identity(row)
+    assert out["agent_npub"] == pubkey.bech32()
+    assert out["relays"] == [nostr_agent.FIRST_PARTY_RELAY, PRIMAL]
+    assert "sealed" not in json.dumps(out)

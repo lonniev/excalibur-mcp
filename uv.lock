@@ -986,7 +986,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.0" },
-    { name = "tollbooth-dpyc", extras = ["nostr", "modal", "telemetry"], specifier = "==0.142.0" },
+    { name = "tollbooth-dpyc", extras = ["nostr", "modal", "telemetry"], specifier = "==0.143.0" },
 ]
 provides-extras = ["dev"]
 
@@ -2860,7 +2860,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/bb/89/6df40b0c5fd9a1c30
 
 [[package]]
 name = "tollbooth-dpyc"
-version = "0.142.0"
+version = "0.143.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "coincurve" },
@@ -2868,9 +2868,9 @@ dependencies = [
     { name = "httpx" },
     { name = "pynostr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ce/78/4dbb3efa604aa13675521fac5c82817993d9b0627be706a5ec66ab630d60/tollbooth_dpyc-0.142.0.tar.gz", hash = "sha256:9b569f3a00c91830a384a8c0760fc2a6dbbc3ede8aa5454ea3f3af86f37382b5", size = 3144652, upload-time = "2026-12-24T19:05:04.773Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/84/b39625b1b38bce0014de2d3549b86112fc0a599bf949cdede9ba45bdc369/tollbooth_dpyc-0.143.0.tar.gz", hash = "sha256:68782b4692b6e65bd5190b8897f9a9503279f19900922e0e909ee8e963d9e132", size = 3154763, upload-time = "2026-12-24T21:38:29.986Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/ef/74960a9b81c5735061dffef6dc086f637527d61c1846ed5cab55cbacc972/tollbooth_dpyc-0.142.0-py3-none-any.whl", hash = "sha256:8c86ddec839a8c5e4ccbb45057ec1d6c602d61108f44360ae1d32fd39a50f5a6", size = 583484, upload-time = "2026-12-24T19:05:02.85Z" },
+    { url = "https://files.pythonhosted.org/packages/57/5b/ab753855ecb804c5cf6bd832314f320185af82f9cf70a62c1a6db4d951d9/tollbooth_dpyc-0.143.0-py3-none-any.whl", hash = "sha256:026f2277464d30f2ca7c6da79607d1b0939d37cd670d8eb553d17c54691c5da1", size = 590055, upload-time = "2026-12-24T21:38:28.607Z" },
 ]
 
 [package.optional-dependencies]

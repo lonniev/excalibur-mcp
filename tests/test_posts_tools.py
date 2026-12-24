@@ -344,3 +344,50 @@ def test_create_post_docstring_documents_block_schema():
     assert '"flags"' in doc, "block schema (flags field) is not documented"
     # A concrete, copy-pasteable example of the blocks list.
     assert '"blocks"' in doc and "[{" in doc, "no worked doc example"
+
+
+# -- channels / Nostr options are validated on the way in ---------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("doc", [
+    {"blocks": [], "channels": {"x": False, "nostr": False}},
+    {"blocks": [], "channels": {"nostr": "yes"}},
+    {"blocks": [], "nostr": {"kind": 7}},
+])
+async def test_create_refuses_channels_the_publisher_could_not_honor(doc):
+    create = AsyncMock()
+    with patch.object(posts_tools.posts_db, "create_post", new=create), pytest.raises(ValueError):
+        await posts_tools.create(
+            _runtime(), TOOL, doc=doc, text_cache="hi", publish_at=None,
+            recurrence=None, cease_at=None, status="draft", client_req_id="", npub=NPUB,
+        )
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_stores_a_nostr_only_article_with_no_tweet_url():
+    doc = {"blocks": [{"text": "Links win on Nostr.", "flags": []}],
+           "channels": {"x": False, "nostr": True},
+           "nostr": {"kind": 30023, "title": "Links", "hashtags": ["nostr"]}}
+    create = AsyncMock(return_value={"post_id": PID, "status": "draft"})
+    with patch.object(posts_tools.posts_db, "create_post", new=create):
+        out = await posts_tools.create(
+            _runtime(), TOOL, doc=doc, text_cache="Links win on Nostr.", publish_at=None,
+            recurrence=None, cease_at=None, status="draft", client_req_id="", npub=NPUB,
+        )
+    assert out["post_id"] == PID
+    assert create.await_args.kwargs["doc"] == doc
+    assert create.await_args.kwargs["tweet_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_update_refuses_a_doc_patch_with_bad_channels():
+    with patch.object(posts_tools.posts_db, "update_post", new=AsyncMock()) as update, \
+         pytest.raises(ValueError):
+        await posts_tools.update(
+            _runtime(), TOOL, post_id=PID,
+            patch={"doc": {"blocks": [], "channels": {"x": False}}},
+            text_cache=None, client_req_id="", npub=NPUB,
+        )
+    update.assert_not_awaited()
+

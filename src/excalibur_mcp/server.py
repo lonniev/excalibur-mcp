@@ -36,6 +36,7 @@ from tollbooth.tool_identity import (
     READS,
     READS_REMOTE,
     REPLACES,
+    REPLACES_REMOTE,
     STANDARD_IDENTITIES,
     WRITES_REMOTE,
     ToolBehavior,
@@ -171,6 +172,23 @@ _DOMAIN_TOOLS = [
     # repudiation channel). A write: seed-priced flat, tuned in Pricing Studio.
     ToolIdentity(tool_id=capability_uuid("post_nostr_message"), capability="post_nostr_message", category="write",
                  title="Post a Nostr note", behavior=CREATES_REMOTE, intent="Publish a public Nostr note on behalf of your proven npub via an ephemeral scribe key",
+                 pricing_hint_type="flat", pricing_hint_value=5),
+    # The patron's labeled Nostr agent: one keypair per patron, sealed at rest,
+    # announced as a bot (kind 0, NIP-24) with a NIP-65 relay list that puts the
+    # first-party relay first. Re-running refreshes the announcements with the
+    # same key; `rotate` replaces the key, hence REPLACES_REMOTE.
+    ToolIdentity(tool_id=capability_uuid("provision_nostr_agent"), capability="provision_nostr_agent", category="write",
+                 title="Provision your Nostr agent", behavior=REPLACES_REMOTE,
+                 intent="Create or refresh your labeled Nostr bot identity and publish its profile and relay list",
+                 pricing_hint_type="flat", pricing_hint_value=5),
+    ToolIdentity(tool_id=capability_uuid("get_nostr_agent"), capability="get_nostr_agent", category="free",
+                 title="Your Nostr agent", behavior=READS,
+                 intent="Read your Nostr agent's public identity (npub, hex pubkey, NIP-05, relays)"),
+    # A post published on Nostr by the patron's agent — a kind-1 note, or a
+    # kind-30023 article plus its kind-1 teaser. Needs nothing from X.
+    ToolIdentity(tool_id=capability_uuid("publish_nostr_post"), capability="publish_nostr_post", category="write",
+                 title="Publish a Nostr post", behavior=CREATES_REMOTE,
+                 intent="Publish a Nostr note or long-form article (with teaser) signed by your Nostr agent",
                  pricing_hint_type="flat", pricing_hint_value=5),
     ToolIdentity(tool_id=capability_uuid("save_snippet"), capability="save_snippet", category="free",
                  title="Save a snippet", behavior=SAVES, intent="Create or update a saved post snippet"),
@@ -637,6 +655,150 @@ async def post_nostr_message(
 
 
 @tool
+@runtime.paid_tool(capability_uuid("provision_nostr_agent"), catch_errors=True)
+async def provision_nostr_agent(
+    display_name: str = "",
+    about: str = "",
+    nip05: str = "",
+    picture: str = "",
+    relays: list[str] | None = None,
+    rotate: bool = False,
+    npub: PatronNpub = "",
+) -> dict:
+    """Create or refresh YOUR labeled Nostr agent — the bot npub that signs your Nostr posts.
+
+    eXcalibur never holds your own nsec, so it posts to Nostr as an agent it
+    holds for you: one keypair, minted on the first call and kept encrypted at
+    rest. Its kind-0 profile is marked as a bot (NIP-24 ``bot: true``) and its
+    ``about`` always says it posts on behalf of your npub. Its NIP-65 relay list
+    (kind 10002) puts wss://relay.tollbooth-dpyc.org first, then your own
+    relays, then the DPYC relay set. Follow it from your own npub, repost it, or
+    quote it.
+
+    Calling again keeps the same key and republishes the profile and relay list
+    with whatever you changed (an empty argument keeps the stored value).
+    ``rotate=true`` mints a NEW key and abandons the old one.
+
+    The private key is never returned. The response carries ``agent_npub`` and
+    ``agent_pubkey_hex`` — the hex goes in dpyc-community ``infra/nostr.json``
+    (under the NIP-05 name you pass as ``nip05``) so the first-party relay
+    allowlists the agent's writes; ``first_party_relay.hint`` says so whenever
+    that relay refused. The fare is refunded when no relay accepted either
+    announcement.
+
+    Args:
+        display_name: How clients label the agent (default "eXcalibur agent").
+        about: A line about what the agent posts; the bot label is appended.
+        nip05: Optional NIP-05 name, e.g. lonnie-agent@tollbooth-dpyc.org.
+        picture: Optional avatar URL.
+        relays: Optional extra wss:// relays (replaces the stored extras).
+        rotate: Mint a new key instead of reusing the stored one.
+    """
+    from excalibur_mcp import nostr_agent
+
+    result = await nostr_agent.provision(
+        runtime, npub,
+        display_name=display_name or None, about=about or None, nip05=nip05 or None,
+        picture=picture or None, relays=relays, rotate=rotate,
+    )
+    if not (result["profile"]["accepted"] or result["relay_list"]["accepted"]):
+        # The identity is stored, but no relay holds it — no reach delivered.
+        await runtime.rollback_debit(capability_uuid("provision_nostr_agent"), npub)
+    return result
+
+
+@tool
+@runtime.paid_tool(capability_uuid("get_nostr_agent"), catch_errors=True)
+async def get_nostr_agent(npub: PatronNpub = "") -> dict:
+    """Read your Nostr agent's public identity (free).
+
+    Returns ``{provisioned: true, agent_npub, agent_pubkey_hex, nip05,
+    display_name, about, picture, relays, profile_event_id, relay_list_event_id}``
+    or ``{provisioned: false}`` before ``provision_nostr_agent`` has run. Never
+    returns key material.
+    """
+    from excalibur_mcp import nostr_agent
+    from excalibur_mcp.db import nostr_agents as agents_db
+
+    row = await agents_db.get_agent(npub)
+    return nostr_agent.public_identity(row) if row else {"provisioned": False}
+
+
+@tool
+@runtime.paid_tool(capability_uuid("publish_nostr_post"), catch_errors=True)
+async def publish_nostr_post(
+    content: str,
+    kind: int = 1,
+    title: str = "",
+    summary: str = "",
+    teaser: str = "",
+    hashtags: list[str] | None = None,
+    image_url: str = "",
+    canonical_url: str = "",
+    identifier: str = "",
+    npub: PatronNpub = "",
+) -> dict:
+    """Publish a post on Nostr, signed by YOUR Nostr agent — no X involved.
+
+    Nothing here needs an X account, a tweet, or a tweet URL. Links, long-form
+    writing, and remarks about any platform's algorithms are all welcome.
+
+    - ``kind=1``: a note. ``canonical_url`` is appended to the text when the
+      text does not already carry it; ``image_url`` rides as an ``r`` tag.
+    - ``kind=30023``: a NIP-23 long-form article (markdown ``content``) with
+      ``title`` (default: the first line), ``summary``, ``published_at``, ``t``
+      hashtags, ``image``, and the canonical URL as an ``r`` tag — then a kind-1
+      teaser (``teaser``, else ``summary``, else ``title``) that embeds the article
+      with ``nostr:naddr1…`` and an ``a`` tag. ``identifier`` is the article's
+      ``d`` tag: re-publishing with the same one replaces the article in place.
+
+    Publishes to wss://relay.tollbooth-dpyc.org first, then your agent's relays
+    and the DPYC relay set. Returns ``event_id``, ``nevent`` (the note, or the
+    teaser), ``naddr`` (articles), every relay's accept/reject, and
+    ``first_party_relay`` — with the allowlist fix when that relay refused.
+    Succeeds if at least one relay took the main event; the fare is refunded
+    otherwise, and when no agent is provisioned yet.
+
+    Args:
+        content: The note text, or the article's markdown body.
+        kind: 1 for a note, 30023 for a long-form article.
+        title: Article title (kind 30023).
+        summary: Article summary (kind 30023).
+        teaser: Text of the article's kind-1 teaser (kind 30023).
+        hashtags: Topic hashtags, with or without '#'.
+        image_url: Optional image URL.
+        canonical_url: Optional web URL of the same piece.
+        identifier: Article ``d`` tag (kind 30023); default a new UUID.
+    """
+    import uuid
+
+    from excalibur_mcp import nostr_agent, nostr_post
+
+    tool_id = capability_uuid("publish_nostr_post")
+    if not content.strip():
+        raise ValueError("content is required.")
+    options = nostr_post.options_of({"nostr": {
+        "kind": kind, "title": title or None, "summary": summary or None,
+        "teaser": teaser or None, "hashtags": hashtags, "image": image_url or None,
+        "canonical_url": canonical_url or None, "d": identifier or None,
+    }})
+    signer = await nostr_agent.load_signer(runtime, npub)
+    if signer is None:
+        await runtime.rollback_debit(tool_id, npub)
+        return {
+            "success": False,
+            "error_code": "nostr_agent_unprovisioned",
+            "error": "No Nostr agent yet. Call provision_nostr_agent first.",
+        }
+    result = await nostr_post.publish(
+        signer, content.strip(), options, identifier=str(uuid.uuid4()),
+    )
+    if not result["success"]:
+        await runtime.rollback_debit(tool_id, npub)
+    return result
+
+
+@tool
 @runtime.paid_tool(capability_uuid("post_tweet_image"), catch_errors=True)
 async def post_tweet_image(
     text: str,
@@ -729,6 +891,17 @@ async def create_post(
                 server resolves with an LLM at post time; ``fallback`` (str) is
                 posted if it fails, and ``domains``/``maxFetches``/``runtimeLimit``
                 bound its web access.
+              - ``nostr`` (bool, optional): a companion Nostr note that never enters
+                the tweet; ``{{tweet_url}}`` in it becomes the live X URL.
+            Optional doc-level keys choose where the post goes:
+              - ``channels``: ``{"x": bool, "nostr": bool}`` — absent means X only.
+                ``{"x": false, "nostr": true}`` publishes on Nostr alone, with no X
+                account or tweet involved; both true posts to X then Nostr.
+              - ``nostr``: how it looks on Nostr — ``{"kind": 1 | 30023, "title",
+                "summary", "teaser", "hashtags": [...], "image", "canonical_url",
+                "d"}``. Kind 30023 publishes a long-form article plus a kind-1
+                teaser that embeds it. Nostr posts are signed by your agent
+                (``provision_nostr_agent``).
             Voice/bans live in your separate Voice profile and the schedule in
             ``publish_at``/``recurrence``/``cease_at`` — neither belongs in ``doc``.
         text_cache: Composed text (blocks joined) for scheduler + list excerpts.
