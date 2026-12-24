@@ -986,7 +986,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.0" },
-    { name = "tollbooth-dpyc", extras = ["nostr", "modal", "telemetry"], specifier = "==0.141.0" },
+    { name = "tollbooth-dpyc", extras = ["nostr", "modal", "telemetry"], url = "https://github.com/lonniev/tollbooth-dpyc/archive/a2e449b11e1ae49a60796bac1644d3fd1e4dd3b5.tar.gz" },
 ]
 provides-extras = ["dev"]
 
@@ -2860,18 +2860,15 @@ sdist = { url = "https://files.pythonhosted.org/packages/bb/89/6df40b0c5fd9a1c30
 
 [[package]]
 name = "tollbooth-dpyc"
-version = "0.141.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.142.0"
+source = { url = "https://github.com/lonniev/tollbooth-dpyc/archive/a2e449b11e1ae49a60796bac1644d3fd1e4dd3b5.tar.gz" }
 dependencies = [
     { name = "coincurve" },
     { name = "cryptography" },
     { name = "httpx" },
     { name = "pynostr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/00/4c/73a9c9755533340aa49d3eb177d71b2c5583a7f02e625d6610b9ffef092a/tollbooth_dpyc-0.141.0.tar.gz", hash = "sha256:06bafc88b395240318974b7facf4cf915ad97168ad6e2efe86f7e90c6569f692", size = 3128061, upload-time = "2026-12-24T16:09:37.277Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0d/90/f64ea50826e747a89f42f7a16962570f1cdd6529b11fbb0fae5e85187428/tollbooth_dpyc-0.141.0-py3-none-any.whl", hash = "sha256:fcc5d32d9c49e7c69410392dd42a9003a70356ff2c661b77d2c4c22c534a7a32", size = 571896, upload-time = "2026-12-24T16:09:35.331Z" },
-]
+sdist = { hash = "sha256:953ad0a4f7d6020ee97123b7d201cfa0e0c4dd215b08dc34fd4f0cdb51784d2b" }
 
 [package.optional-dependencies]
 modal = [
@@ -2884,6 +2881,29 @@ telemetry = [
     { name = "opentelemetry-instrumentation-httpx" },
     { name = "opentelemetry-sdk" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "coincurve", specifier = "==21.0.0" },
+    { name = "cryptography", specifier = ">=49.0.0" },
+    { name = "eth-account", marker = "extra == 'x402'", specifier = ">=0.13.0" },
+    { name = "fastmcp", marker = "extra == 'dev'", specifier = ">=3.2.0" },
+    { name = "fastmcp", marker = "extra == 'keyring'", specifier = ">=3.2.0" },
+    { name = "httpx", specifier = "==0.29.0" },
+    { name = "modal", marker = "extra == 'modal'", specifier = ">=1.5" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11" },
+    { name = "nostr-sdk", marker = "extra == 'dev'", specifier = ">=0.45.0,<0.46" },
+    { name = "opentelemetry-instrumentation-httpx", marker = "extra == 'telemetry'", specifier = ">=0.67b2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.46.2" },
+    { name = "pydantic-settings", marker = "extra == 'authority'", specifier = ">=2.0" },
+    { name = "pynostr", specifier = "==0.7.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
+    { name = "websocket-client", marker = "extra == 'nostr'", specifier = ">=1.6.0" },
+    { name = "x402", marker = "extra == 'x402'", specifier = ">=2.8.0" },
+]
+provides-extras = ["nostr", "authority", "keyring", "x402", "constraints", "modal", "telemetry", "dev"]
 
 [[package]]
 name = "tornado"

@@ -1192,3 +1192,304 @@ async def test_an_unreadable_setting_never_holds_the_post(_shop_hosts):
         out = await publisher.publish_one(rt, "p1")
     assert out["outcome"] == "posted"
     assert "utm_content=p1" in client.post_tweet.await_args.args[0]
+
+
+# -- channels: Nostr alone, or X and Nostr ---------------------------------------
+#
+# `doc.channels` decides where a post goes. Nostr alone never touches X — no
+# X client, no post_tweet fare, no tweet URL — and the post is signed by the
+# owner's agent. Both channels post to X first and then Nostr, where a Nostr
+# miss is reported and never un-sends the live tweet. No `channels` at all is
+# the X-only post every existing row is.
+
+_ARTICLE_DOC = {
+    "channels": {"x": False, "nostr": True},
+    "nostr": {"kind": 30023, "title": "Links and reach", "hashtags": ["nostr"]},
+    "blocks": [{"text": "X buries links. Nostr does not: https://cafe.tollbooth-dpyc.com/a",
+                "flags": []}],
+}
+
+
+def _signer():
+    from pynostr.key import PrivateKey
+
+    from excalibur_mcp.nostr_agent import FIRST_PARTY_RELAY, AgentSigner
+
+    key = PrivateKey()
+    return AgentSigner(patron_npub=NPUB, pubkey_hex=key.public_key.hex(),
+                       agent_npub=key.public_key.bech32(),
+                       relays=(FIRST_PARTY_RELAY, "wss://relay.primal.net"),
+                       secret_hex=key.hex())
+
+
+def _published(success=True, **over):
+    result = {"success": success, "kind": 30023, "event_id": "a" * 64,
+              "naddr": "naddr1xyz", "nevent": "nevent1xyz",
+              "article": {"accepted": 2 if success else 0, "attempted": 2,
+                          "relays": [{"relay": "wss://relay.tollbooth-dpyc.org",
+                                      "accepted": success, "message": "",
+                                      "error": None if success else "blocked: not allowlisted"}]},
+              "first_party_relay": {"relay": "wss://relay.tollbooth-dpyc.org", "accepted": success,
+                                    "error": None if success else "blocked: not allowlisted",
+                                    **({} if success else {"hint": "Add the pubkey to nostr.json"})}}
+    result.update(over)
+    return result
+
+
+def _nostr_patches(signer, publish, **row):
+    """The row, the agent, the Nostr publish, and the post-row writes; X is a
+    mock that must never be awaited on a Nostr-only post."""
+    x = AsyncMock(return_value=(SimpleNamespace(post_tweet=AsyncMock()), None))
+    return x, [
+        _claimed(**row),
+        patch.object(publisher.nostr_agent, "load_signer", AsyncMock(return_value=signer)),
+        patch.object(publisher.nostr_post, "publish", publish),
+        patch("excalibur_mcp.server._resolve_x_client", x),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_nostr_only_post_never_touches_x(_stub_x_call_mark):
+    rt = _runtime()
+    signer = _signer()
+    publish = AsyncMock(return_value=_published())
+    x, ctx = _nostr_patches(signer, publish, doc=_ARTICLE_DOC, recurrence=None, cease_at=None,
+                            text_cache=_ARTICLE_DOC["blocks"][0]["text"])
+    with ctx[0], ctx[1], ctx[2], ctx[3], \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)) as mark, \
+         patch.object(publisher.posts_db, "record_nostr_publication", AsyncMock()) as stamp:
+        out = await publisher.publish_one(rt, "p1")
+
+    assert out["outcome"] == "posted" and out["channels"] == ["nostr"]
+    x.assert_not_awaited()
+    # billed as a Nostr post, never as a tweet
+    assert rt._apply_billing.await_args.args[1] == "publish_nostr_post"
+    rt.rollback_debit.assert_not_awaited()
+    # through the same fenced send mark as an X send
+    _stub_x_call_mark.assert_awaited_once()
+    # published as the owner's agent, article d-tag = the post's id
+    args, kwargs = publish.await_args
+    assert args[0] is signer
+    # the shop link is tagged as a Nostr send, not an X one
+    assert args[1].startswith(_ARTICLE_DOC["blocks"][0]["text"] + "?utm_source=nostr&")
+    assert args[2]["kind"] == 30023 and args[2]["title"] == "Links and reach"
+    assert kwargs["identifier"] == "p1"
+    # recorded sent with no tweet URL, and the Nostr pointers stamped on the row
+    assert mark.await_args.args[2] == "sent" and mark.await_args.args[4] is None
+    assert stamp.await_args.args[0] == "p1"
+    assert stamp.await_args.kwargs["event_id"] == "a" * 64
+    assert stamp.await_args.kwargs["naddr"] == "naddr1xyz"
+    assert out["nostr_post"]["naddr"] == "naddr1xyz" and out["nostr_post"]["accepted"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_recurring_nostr_only_article_is_one_article_per_firing():
+    rt = _runtime()
+    publish = AsyncMock(return_value=_published())
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3], \
+         patch.object(publisher.posts_db, "record_occurrence_and_advance",
+                      AsyncMock(return_value=True)) as occ, \
+         patch.object(publisher.posts_db, "record_nostr_publication", AsyncMock()) as stamp:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted" and out["next_status"] == "scheduled"
+    occurrence_id = occ.await_args.kwargs["occurrence_id"]
+    assert occ.await_args.kwargs["tweet_url"] is None
+    assert publish.await_args.kwargs["identifier"] == occurrence_id
+    assert publish.await_args.kwargs["published_at"] is None
+    assert stamp.await_args.args[0] == occurrence_id
+
+
+@pytest.mark.asyncio
+async def test_a_resent_one_shot_article_keeps_its_first_published_at():
+    rt = _runtime()
+    publish = AsyncMock(return_value=_published())
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, recurrence=None, cease_at=None,
+                            nostr_published_at="2026-12-01T12:00:00+00:00", text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3], \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)), \
+         patch.object(publisher.posts_db, "record_nostr_publication", AsyncMock()):
+        await publisher.publish_one(rt, "p1")
+    first = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    assert publish.await_args.kwargs["published_at"] == int(first.timestamp())
+
+
+@pytest.mark.asyncio
+async def test_a_nostr_only_post_without_an_agent_holds_unbilled():
+    rt = _runtime()
+    publish = AsyncMock()
+    _, ctx = _nostr_patches(None, publish, doc=_ARTICLE_DOC, text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3]:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "held" and out["reason"] == "nostr_agent_unprovisioned"
+    rt._apply_billing.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_nostr_only_post_no_relay_took_is_refunded_and_held():
+    rt = _runtime()
+    publish = AsyncMock(return_value=_published(success=False))
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3], \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock()) as mark:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "held" and out["reason"] == "nostr_no_relay_accepted"
+    # the relay's own words — here the allowlist fix — reach the owner
+    assert out["detail"] == "Add the pubkey to nostr.json"
+    from tollbooth.tool_identity import capability_uuid
+    rt.rollback_debit.assert_awaited_once_with(capability_uuid("publish_nostr_post"), NPUB)
+    mark.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_nostr_only_post_short_of_sats_holds_and_publishes_nothing():
+    rt = _runtime(billing={"error_code": "insufficient_balance", "error": "top up"})
+    publish = AsyncMock()
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3]:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "held" and out["reason"] == "insufficient_balance"
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_nostr_only_post_whose_claim_was_taken_stands_down(_stub_x_call_mark):
+    _stub_x_call_mark.return_value = False
+    rt = _runtime()
+    publish = AsyncMock()
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3]:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "claim_lost_before_post"
+    publish.assert_not_awaited()
+    rt.rollback_debit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_both_channels_tweet_then_publish_the_body_on_nostr():
+    rt = _runtime()
+    url = "https://x.com/i/status/twb"
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "twb", "tweet_url": url}))
+    doc = {**_ARTICLE_DOC, "channels": {"x": True, "nostr": True}}
+    publish = AsyncMock(return_value=_published())
+    with _claimed(doc=doc, recurrence=None, cease_at=None, text_cache="body"), \
+         patch.object(publisher.nostr_agent, "load_signer", AsyncMock(return_value=_signer())), \
+         patch.object(publisher.nostr_post, "publish", publish), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)) as mark, \
+         patch.object(publisher.posts_db, "record_nostr_publication", AsyncMock()) as stamp, \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted" and out["tweet_url"] == url
+    assert mark.await_args.args[4] == url
+    assert [c.args[1] for c in rt._apply_billing.await_args_list] == ["post_tweet", "publish_nostr_post"]
+    assert publish.await_args.args[1] == "body"
+    assert stamp.await_args.args[0] == "p1"
+    assert out["nostr_post"]["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_both_channels_nostr_miss_never_unsends_the_tweet():
+    rt = _runtime()
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "t", "tweet_url": "u"}))
+    doc = {**_ARTICLE_DOC, "channels": {"x": True, "nostr": True}}
+    with _claimed(doc=doc, recurrence=None, cease_at=None, text_cache="body"), \
+         patch.object(publisher.nostr_agent, "load_signer", AsyncMock(return_value=None)), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)), \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted"
+    assert out["nostr_post"] == {"success": False, "reason": "nostr_agent_unprovisioned"}
+    rt.rollback_debit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_post_without_channels_stays_x_only():
+    rt = _runtime()
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "t", "tweet_url": "u"}))
+    signer = AsyncMock()
+    with _claimed(doc={"blocks": [{"text": "gm", "flags": []}]}, recurrence=None, cease_at=None), \
+         patch.object(publisher.nostr_agent, "load_signer", signer), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)), \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted" and "nostr_post" not in out
+    signer.assert_not_awaited()
+    assert [c.args[1] for c in rt._apply_billing.await_args_list] == ["post_tweet"]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_channels_pause_for_the_owner():
+    rt = _runtime()
+    x = AsyncMock()
+    with _claimed(doc={"channels": {"x": False, "nostr": False}, "blocks": []}), \
+         patch("excalibur_mcp.server._resolve_x_client", x):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "paused" and out["reason"] == "invalid_channels"
+    x.assert_not_awaited()
+    rt._apply_billing.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_companion_note_without_the_token_goes_out_with_no_tweet_url():
+    """The old gate held every companion note hostage to a tweet URL. Only a
+    note that references {{tweet_url}} needs one; the rest publish regardless."""
+    rt = _runtime()
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "t"}))  # no URL
+    doc = {"blocks": [{"text": "tweet", "flags": []},
+                      {"text": "Read the thread: {{tweet_url}}", "flags": [], "nostr": True},
+                      {"text": "Also on Nostr: links welcome https://cafe.tollbooth-dpyc.com",
+                       "flags": [], "nostr": True}]}
+    pub = Mock(return_value={"success": True})
+    with _claimed(doc=doc, recurrence=None, cease_at=None, text_cache="tweet"), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)), \
+         patch("excalibur_mcp.nostr_note.publish_note", pub), \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert pub.call_count == 1
+    assert pub.call_args.args[0].startswith("Also on Nostr: links welcome https://cafe.tollbooth-dpyc.com")
+    assert out["nostr"] == {"published": 1,
+                            "failed": [{"note": 0, "reason": "tweet_url_unavailable"}]}
+
+
+@pytest.mark.asyncio
+async def test_a_signing_error_on_a_nostr_only_post_is_refunded_and_held():
+    rt = _runtime()
+    publish = AsyncMock(side_effect=RuntimeError("operator key unavailable"))
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3]:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "held" and out["reason"] == "nostr_no_relay_accepted"
+    assert out["detail"] == "operator key unavailable"
+    rt.rollback_debit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_nostr_stamp_never_fails_the_publication():
+    rt = _runtime()
+    publish = AsyncMock(return_value=_published())
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, recurrence=None, cease_at=None,
+                            text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3], \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)), \
+         patch.object(publisher.posts_db, "record_nostr_publication",
+                      AsyncMock(side_effect=RuntimeError("neon hiccup"))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted"
+    rt.rollback_debit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_nostr_only_post_whose_claim_moved_mid_publish_says_so():
+    rt = _runtime()
+    publish = AsyncMock(return_value=_published())
+    _, ctx = _nostr_patches(_signer(), publish, doc=_ARTICLE_DOC, recurrence=None, cease_at=None,
+                            text_cache="body")
+    with ctx[0], ctx[1], ctx[2], ctx[3], \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=False)), \
+         patch.object(publisher.posts_db, "record_nostr_publication", AsyncMock()) as stamp:
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted_claim_lost"
+    assert out["nostr_post"]["event_id"] == "a" * 64
+    stamp.assert_not_awaited()
+

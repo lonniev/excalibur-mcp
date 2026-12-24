@@ -1,8 +1,9 @@
 """Posting one finished body — the fast half.
 
-A *publisher* takes a body that is ALREADY resolved and carries it to X: bill the
+A *publisher* takes a body that is ALREADY resolved and carries it to the post's
+channels — X, Nostr, or both (``doc.channels``; X alone when absent): bill the
 owner, post, record what happened, advance any recurrence, publish the companion
-Nostr notes. It never calls an LLM and never branches on whether the post was
+Nostr notes. A Nostr-only post never touches X. It never calls an LLM and never branches on whether the post was
 dynamic, because by the time it runs that distinction has been erased by
 ``resolver.py``.
 
@@ -29,13 +30,14 @@ import calendar
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 from tollbooth.llm_route import classify_llm_failure
 
-from excalibur_mcp import pleas
+from excalibur_mcp import nostr_agent, nostr_post, pleas
 from excalibur_mcp.db import posts as posts_db
 from excalibur_mcp.db import scheduler_runs
 from excalibur_mcp.formatter import markdown_to_unicode
@@ -221,23 +223,8 @@ def _fallback_blocks(rendered: dict[str, Any] | None) -> list[dict[str, Any]]:
     ]
 
 
-def _nostr_blocks(doc: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The Nostr companion-note blocks in a post's doc (empty for posts without).
-
-    A Nostr block is static copy that never enters the tweet; it is published
-    instead as a companion Nostr note carrying the live X URL. Read exactly the
-    flagged with ``b.get("nostr")``.
-    """
-    if not isinstance(doc, dict):
-        return []
-    blocks = doc.get("blocks")
-    if not isinstance(blocks, list):
-        return []
-    return [b for b in blocks if isinstance(b, dict) and b.get("nostr")]
-
-
 async def _publish_notes(
-    runtime: Any, owner: str, messages: list[str],
+    runtime: Any, owner: str, messages: list[tuple[int, str]],
 ) -> dict[str, Any]:
     """Publish each Nostr companion note, billed per note, and report the result.
 
@@ -250,6 +237,8 @@ async def _publish_notes(
     the fare only when **no** relay accepted the note (a partial publish is a
     success). A pricing denial or insufficient balance SKIPS that note and is
     reported — it never holds or pauses a post whose tweet is already live.
+    ``messages`` pairs each note with its position among the post's companion
+    blocks, so a reported failure names the block it came from.
     Returns ``{"published": n, "failed": [{"note": i, "reason": ...}, ...]}``.
     """
     import asyncio
@@ -261,7 +250,7 @@ async def _publish_notes(
     nostr_id = capability_uuid("post_nostr_message")
     published = 0
     failed: list[dict[str, Any]] = []
-    for i, message in enumerate(messages):
+    for i, message in messages:
         cost, denial = await runtime._resolve_pricing(
             nostr_id, "post_nostr_message", "write", {},
         )
@@ -290,6 +279,158 @@ async def _publish_notes(
     return {"published": published, "failed": failed}
 
 
+def _companion_notes(
+    occurrence_doc: dict[str, Any], tweet_url: str | None,
+) -> tuple[dict[str, Any], list[tuple[int, str]], list[dict[str, Any]]]:
+    """This firing's companion notes, and the snapshot that records them.
+
+    Every ``{{tweet_url}}`` becomes the live X URL and those blocks are patched
+    in the occurrence snapshot, so history shows the note that actually went
+    out. A note that does not mention the tweet publishes whether or not there
+    is one — a Nostr note never needs X. Only a note that DOES reference
+    ``{{tweet_url}}`` waits on it: with no URL it is skipped and reported, never
+    published with a dangling token.
+
+    Returns ``(occurrence_doc, [(note_index, message)], skipped)``.
+    """
+    blocks = occurrence_doc.get("blocks")
+    if not isinstance(blocks, list):
+        return occurrence_doc, [], []
+    snap_blocks = list(blocks)
+    messages: list[tuple[int, str]] = []
+    skipped: list[dict[str, Any]] = []
+    note = 0
+    for i, b in enumerate(snap_blocks):
+        if not (isinstance(b, dict) and b.get("nostr")):
+            continue
+        text = str(b.get("text", ""))
+        if "{{tweet_url}}" in text:
+            if not tweet_url:
+                skipped.append({"note": note, "reason": "tweet_url_unavailable"})
+                note += 1
+                continue
+            text = text.replace("{{tweet_url}}", tweet_url)
+            snap_blocks[i] = {**b, "text": text}
+        messages.append((note, text))
+        note += 1
+    return {**occurrence_doc, "blocks": snap_blocks}, messages, skipped
+
+
+async def _companion_result(
+    runtime: Any, owner: str, messages: list[tuple[int, str]], skipped: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Publish the companion notes and fold in the ones that could not go."""
+    if not messages and not skipped:
+        return None
+    result: dict[str, Any] = (
+        await _publish_notes(runtime, owner, messages) if messages
+        else {"published": 0, "failed": []}
+    )
+    if skipped:
+        failed: list[dict[str, Any]] = [*result["failed"], *skipped]
+        result = {**result, "failed": sorted(failed, key=lambda f: int(f["note"]))}
+    return result
+
+
+# -- the post itself on Nostr ------------------------------------------------
+
+_NOSTR_POST = "publish_nostr_post"
+
+
+async def _charge_nostr(runtime: Any, owner: str) -> dict[str, Any] | None:
+    """Bill one ``publish_nostr_post`` fare. ``None`` means charged; otherwise the
+    refusal as ``{"reason", "detail"}`` — a pricing denial, a short balance, or
+    a ledger that could not be read, each in its own words."""
+    from tollbooth.tool_identity import capability_uuid
+
+    cost, denial = await runtime._resolve_pricing(
+        capability_uuid(_NOSTR_POST), _NOSTR_POST, "write", {},
+    )
+    if denial is not None:
+        return {"reason": denial.get("error_code") or "pricing_unavailable",
+                "detail": _situation_detail(denial)}
+    billing = await runtime._apply_billing(owner, _NOSTR_POST, cost, [])
+    if isinstance(billing, dict):
+        return {"reason": str(billing.get("error_code") or "insufficient_balance"),
+                "detail": _situation_detail(billing)}
+    return None
+
+
+async def _publish_body(
+    runtime: Any, owner: str, signer: nostr_agent.AgentSigner, text: str,
+    options: dict[str, Any], *, identifier: str, published_at: int | None,
+) -> dict[str, Any]:
+    """Publish the (already charged) body; refund when no relay took it.
+
+    A relay failure or a signing error is a result here, not an exception — the
+    caller decides whether it holds the post (Nostr-only) or is only reported
+    (the tweet already went out)."""
+    from tollbooth.tool_identity import capability_uuid
+
+    try:
+        result = await nostr_post.publish(
+            signer, text, options, identifier=identifier, published_at=published_at,
+        )
+    except Exception as exc:  # noqa: BLE001 — money path, refund then report
+        result = {"success": False, "error": str(exc) or type(exc).__name__}
+    if not result.get("success"):
+        await runtime.rollback_debit(capability_uuid(_NOSTR_POST), owner)
+    return result
+
+
+def _nostr_summary(result: dict[str, Any]) -> dict[str, Any]:
+    """The audit-sized view of a body publish: pointers, reach, first-party."""
+    report = result.get("article") or result.get("note") or {}
+    summary: dict[str, Any] = {
+        "success": bool(result.get("success")),
+        "kind": result.get("kind"),
+        "event_id": result.get("event_id"),
+        "naddr": result.get("naddr"),
+        "nevent": result.get("nevent"),
+        "accepted": report.get("accepted", 0),
+        "attempted": report.get("attempted", 0),
+    }
+    for key in ("first_party_relay", "error", "reason"):
+        if result.get(key):
+            summary[key] = result[key]
+    return summary
+
+
+def _no_relay_detail(result: dict[str, Any]) -> str:
+    """Why no relay took the body, in the relays' (or the signer's) own words."""
+    if result.get("error"):
+        return str(result["error"])
+    first = result.get("first_party_relay") or {}
+    errors = [str(r.get("error")) for r in nostr_post.main_relays(result) if r.get("error")]
+    return str(first.get("hint") or "; ".join(errors[:3]) or "no relay accepted the post")
+
+
+def _published_at(row: dict[str, Any], recurring: bool) -> int | None:
+    """NIP-23 ``published_at``: a re-sent one-shot article keeps its first
+    publish; each recurring firing is its own article, published now."""
+    if recurring:
+        return None
+    first = _parse_iso(row.get("nostr_published_at"))
+    return int(first.timestamp()) if first else None
+
+
+async def _record_nostr(target_id: str, result: dict[str, Any]) -> None:
+    """Stamp the Nostr pointers on the row that records this send. Best-effort:
+    the send is already durable, and a lost stamp is only lost reach display."""
+    if not result.get("success"):
+        return
+    try:
+        await posts_db.record_nostr_publication(
+            target_id,
+            event_id=str(result["event_id"]),
+            naddr=result.get("naddr"),
+            published_at=_now().isoformat(),
+            relays=nostr_post.main_relays(result),
+        )
+    except Exception:  # noqa: BLE001 — never fail a publication over its stamp
+        logger.exception("publisher: could not record the Nostr publish on %s", target_id)
+
+
 async def _tag_hosts(owner: str, doc: dict[str, Any] | None) -> list[str]:
     """The shop hosts this send tags links for; empty when tagging is off.
 
@@ -314,16 +455,18 @@ async def _tag_hosts(owner: str, doc: dict[str, Any] | None) -> list[str]:
 
 def _tagged_blocks(
     doc: dict[str, Any], *, hosts: list[str], campaign: str, content: str,
+    body_source: str = "x",
 ) -> dict[str, Any]:
-    """``doc`` with each block's text tagged as it went out: tweet blocks for X,
-    companion-note blocks for Nostr."""
+    """``doc`` with each block's text tagged as it went out: body blocks for the
+    channel that carried the body (``body_source``), companion-note blocks for
+    Nostr."""
     blocks = doc.get("blocks")
     if not hosts or not isinstance(blocks, list):
         return doc
     out = []
     for b in blocks:
         if isinstance(b, dict) and isinstance(b.get("text"), str):
-            source = "nostr" if b.get("nostr") else "x"
+            source = "nostr" if b.get("nostr") else body_source
             b = {**b, "text": tag_links(b["text"], hosts=hosts, source=source,
                                         campaign=campaign, content=content)}
         out.append(b)
@@ -382,8 +525,205 @@ def _fallback_reason(exc: Exception, budget_s: float) -> str:
 
 # -- one publication ---------------------------------------------------------
 
+# -- the send, shared by every channel ------------------------------------------
+
+# `publish_one`'s `_hold`: leave the post for a later tick, say why, record it.
+_Hold = Callable[..., Awaitable[dict[str, Any]]]
+
+
+def _plan_firing(row: dict[str, Any]) -> tuple[str, datetime | None, str | None]:
+    """``(next_status, next_publish, occurrence_id)`` for this firing.
+
+    Settled BEFORE the send, because a recurring firing's sent copy is a new
+    occurrence row and its id has to be in the links that go out. Anchored on the
+    SCHEDULED slot, not on the send time — see ``_next_state``: using the success
+    moment compounds every delay into the next occurrence."""
+    slot = _parse_iso(row.get("publish_at")) or _now()
+    next_status, next_publish = _next_state(
+        slot, _as_dict(row.get("recurrence")), row.get("cease_at"), now=_now(),
+    )
+    occurrence_id = str(uuid.uuid4()) if next_status == "scheduled" else None
+    return next_status, next_publish, occurrence_id
+
+
+def _tagged(
+    text: str, occurrence_doc: dict[str, Any], *, hosts: list[str], post_id: str,
+    occurrence_id: str | None, source: str,
+) -> tuple[str, dict[str, Any]]:
+    """The body and its snapshot with shop links tagged for ``source``."""
+    if not hosts:
+        return text, occurrence_doc
+    content = occurrence_id or post_id
+    return (
+        tag_links(text, hosts=hosts, source=source, campaign=post_id, content=content),
+        _tagged_blocks(occurrence_doc, hosts=hosts, campaign=post_id, content=content,
+                       body_source=source),
+    )
+
+
+async def _take_send_mark(
+    runtime: Any, tool_id: str, *, post_id: str, owner: str,
+    claim_stamp: str | None, hold: _Hold,
+) -> dict[str, Any] | None:
+    """Take permission for the irreversible publish. ``None`` means GO.
+
+    ``mark_x_call_started`` is the fenced compare-and-set every channel's send
+    passes through: it writes the evidence recovery reads (a request MAY have
+    left), and it succeeds only while we still own the claim. Anything else —
+    a refusal, or a write whose outcome is unknown — refunds ``tool_id`` and
+    returns the outcome to report instead of sending."""
+    try:
+        cleared = await posts_db.mark_x_call_started(post_id, claim_stamp)
+    except Exception as exc:  # noqa: BLE001 — unknown write outcome, never post
+        await runtime.rollback_debit(tool_id, owner)
+        logger.warning("publisher: could not record the send mark for %s: %s", post_id, exc)
+        return await hold("x_call_mark_unavailable", detail=str(exc) or type(exc).__name__)
+    if cleared:
+        return None
+    # The row is not ours any more. Say so and touch nothing: stamping an
+    # attempt here would overwrite the state of whoever owns it now.
+    await runtime.rollback_debit(tool_id, owner)
+    logger.warning("publisher: claim on %s was taken before the send; standing down", post_id)
+    return await _record({
+        "post_id": post_id, "owner": owner,
+        "outcome": "claim_lost_before_post", "reason": "claim_reassigned_before_send",
+    })
+
+
+async def _record_send(
+    row: dict[str, Any], *, post_id: str, next_status: str, next_publish: datetime | None,
+    occurrence_id: str | None, occurrence_doc: dict[str, Any], text: str,
+    tweet_url: str | None, sent_at: datetime, claim_stamp: str | None,
+) -> bool:
+    """Stamp the fire and reschedule (or retire past cease_at). ``False`` means
+    the claim was taken while we worked and nothing was written.
+
+    Recurring: snapshot THIS occurrence as its own Sent post AND advance the
+    recurring template — one statement, so every posting stays visible instead of
+    collapsing into a row that silently reschedules, and so the two can never
+    come apart. For a dynamic post the snapshot carries the RESOLVED text and a
+    static rendered doc, so history shows exactly what went out, not the prompt.
+    One-shot: the row itself becomes the Sent record. ``tweet_url`` is ``None``
+    for a post that went to Nostr alone."""
+    if next_status == "scheduled":
+        return bool(await posts_db.record_occurrence_and_advance(
+            template_id=post_id, occurrence_id=occurrence_id,
+            npub=row["npub"], doc=occurrence_doc, text_cache=text,
+            tweet_url=tweet_url, sent_at=sent_at.isoformat(),
+            occurrence_publish_at=str(row.get("publish_at")) if row.get("publish_at") else None,
+            next_publish_at=next_publish.isoformat() if next_publish else None,
+            claim_stamp=claim_stamp,
+        ))
+    return bool(await posts_db.mark_sent(
+        post_id, sent_at.isoformat(), "sent", None, tweet_url,
+        claim_stamp=claim_stamp, text_cache=text,
+    ))
+
+
+async def _nostr_alongside_x(
+    runtime: Any, row: dict[str, Any], *, post_id: str, body: str, hosts: list[str],
+    occurrence_id: str | None, options: dict[str, Any],
+) -> dict[str, Any]:
+    """Publish the body on Nostr after its tweet went out (``channels`` both).
+
+    The tweet is live, so nothing here holds or pauses the post: a missing
+    agent, a refused fare, or a relay miss is reported in the outcome."""
+    owner = row["npub"]
+    signer = await nostr_agent.load_signer(runtime, owner)
+    if signer is None:
+        return {"success": False, "reason": "nostr_agent_unprovisioned"}
+    refusal = await _charge_nostr(runtime, owner)
+    if refusal is not None:
+        return {"success": False, **refusal}
+    text, _ = _tagged(body, {}, hosts=hosts, post_id=post_id,
+                      occurrence_id=occurrence_id, source="nostr")
+    result = await _publish_body(
+        runtime, owner, signer, text, options,
+        identifier=occurrence_id or post_id,
+        published_at=_published_at(row, recurring=occurrence_id is not None),
+    )
+    await _record_nostr(occurrence_id or post_id, result)
+    return _nostr_summary(result)
+
+
+async def _publish_nostr_only(
+    runtime: Any, row: dict[str, Any], *, post_id: str, claim_stamp: str | None,
+    text: str, doc: dict[str, Any] | None, occurrence_doc: dict[str, Any],
+    options: dict[str, Any], fallbacks: list[dict[str, Any]], hold: _Hold,
+) -> dict[str, Any]:
+    """Carry a post whose channels are Nostr alone. X is never consulted.
+
+    The same money and lifecycle rules as the X send: charge before the
+    publish, refund whenever it doesn't go out, hold on anything a later tick
+    can retry (no agent yet, no fare, no relay took it), and take the fenced
+    send mark before the irreversible step."""
+    from tollbooth.tool_identity import capability_uuid
+
+    owner = row["npub"]
+    try:
+        signer = await nostr_agent.load_signer(runtime, owner)
+    except Exception as exc:  # noqa: BLE001 — an unreadable agent is retryable
+        return await hold("nostr_agent_unavailable", detail=str(exc) or type(exc).__name__)
+    if signer is None:
+        return await hold(
+            "nostr_agent_unprovisioned",
+            detail="This post goes to Nostr only. Call provision_nostr_agent first.",
+        )
+    refusal = await _charge_nostr(runtime, owner)
+    if refusal is not None:
+        return await hold(refusal["reason"], detail=refusal["detail"], stage="post")
+
+    next_status, next_publish, occurrence_id = _plan_firing(row)
+    hosts = await _tag_hosts(owner, doc)
+    text, occurrence_doc = _tagged(
+        text, occurrence_doc, hosts=hosts, post_id=post_id,
+        occurrence_id=occurrence_id, source="nostr",
+    )
+    stood_down = await _take_send_mark(
+        runtime, capability_uuid(_NOSTR_POST), post_id=post_id, owner=owner,
+        claim_stamp=claim_stamp, hold=hold,
+    )
+    if stood_down is not None:
+        return stood_down
+
+    result = await _publish_body(
+        runtime, owner, signer, text, options,
+        identifier=occurrence_id or post_id,
+        published_at=_published_at(row, recurring=occurrence_id is not None),
+    )
+    if not result.get("success"):
+        return await hold("nostr_no_relay_accepted", detail=_no_relay_detail(result),
+                          nostr_post=_nostr_summary(result))
+
+    occurrence_doc, note_messages, skipped_notes = _companion_notes(occurrence_doc, None)
+    held = await _record_send(
+        row, post_id=post_id, next_status=next_status, next_publish=next_publish,
+        occurrence_id=occurrence_id, occurrence_doc=occurrence_doc, text=text,
+        tweet_url=None, sent_at=_now(), claim_stamp=claim_stamp,
+    )
+    if not held:
+        logger.error(
+            "publisher: published %s to Nostr (%s) but the claim had been taken.",
+            post_id, result.get("event_id"),
+        )
+        return await _record({
+            "post_id": post_id, "owner": owner, "outcome": "posted_claim_lost",
+            "reason": "claim_reassigned_mid_publish", "nostr_post": _nostr_summary(result),
+        })
+    await _record_nostr(occurrence_id or post_id, result)
+    notes = await _companion_result(runtime, owner, note_messages, skipped_notes)
+    return await _record({
+        "post_id": post_id, "owner": owner, "outcome": "posted",
+        "next_status": next_status, "channels": ["nostr"],
+        "nostr_post": _nostr_summary(result),
+        **({"fallbacks": fallbacks} if fallbacks else {}),
+        **({"nostr": notes} if notes is not None else {}),
+    })
+
+
 async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
-    """Carry one claimed post to X and record what happened.
+    """Carry one claimed post to its channels — X, Nostr, or both — and record
+    what happened.
 
     Returns the outcome dict that is also written to the audit ring, so a
     publication is legible whether you read the job result or the log.
@@ -465,7 +805,6 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
     # back to it; nothing else may.
     doc = _as_dict(row.get("doc"))
     rendered = _as_dict(row.get("render")) or doc or {}
-    nostr = _nostr_blocks(rendered)
     text = (row.get("text_cache") or "").strip()
     # The doc snapshotted into a recurring occurrence: the rendered blocks, so
     # history shows what was published rather than the prompt behind it.
@@ -473,6 +812,21 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
 
     if not text:  # content reason — a body that resolved to nothing
         return await _hold("empty_text_cache")
+
+    # 0. Where this post goes. A doc without `channels` is X only, as every post
+    # was before Nostr was a channel of its own. A stored doc the publisher
+    # cannot read is the owner's to fix, so it pauses rather than retrying.
+    try:
+        channels = nostr_post.channels_of(doc)
+        nostr_options = nostr_post.options_of(doc) if channels.nostr else None
+    except ValueError as exc:
+        return await _pause("invalid_channels", detail=str(exc))
+    if nostr_options is not None and not channels.x:
+        return await _publish_nostr_only(
+            runtime, row, post_id=post_id, claim_stamp=claim_stamp, text=text,
+            doc=doc, occurrence_doc=occurrence_doc, options=nostr_options,
+            fallbacks=_fallback_blocks(rendered), hold=_hold,
+        )
 
     # 1. Resolve the owner's X bearer (no billing yet). — access reason
     #
@@ -528,17 +882,13 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
     # the send, because a recurring firing's sent copy is a new occurrence row
     # and its id has to be in the links that go out. The same decision is the
     # one recorded after the send, so the tag always names a row that exists.
-    slot = _parse_iso(row.get("publish_at")) or _now()
-    next_status, next_publish = _next_state(
-        slot, _as_dict(row.get("recurrence")), row.get("cease_at"), now=_now(),
-    )
-    occurrence_id = str(uuid.uuid4()) if next_status == "scheduled" else None
+    next_status, next_publish, occurrence_id = _plan_firing(row)
+    body = text
     hosts = await _tag_hosts(owner, doc)
-    if hosts:
-        text = tag_links(text, hosts=hosts, source="x", campaign=post_id,
-                         content=occurrence_id or post_id)
-        occurrence_doc = _tagged_blocks(occurrence_doc, hosts=hosts, campaign=post_id,
-                                        content=occurrence_id or post_id)
+    text, occurrence_doc = _tagged(
+        text, occurrence_doc, hosts=hosts, post_id=post_id,
+        occurrence_id=occurrence_id, source="x",
+    )
 
     # 4. Take permission to call X, and only then call it.
     #
@@ -553,23 +903,12 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
     # unknown and we posted anyway, the row would still read `x_call_at IS NULL`
     # and recovery would conclude nothing was sent — which is the 2026-07-30
     # double-post rebuilt out of new parts.
-    try:
-        cleared = await posts_db.mark_x_call_started(post_id, claim_stamp)
-    except Exception as exc:  # noqa: BLE001 — unknown write outcome, never post
-        await runtime.rollback_debit(post_tweet_id, owner)
-        logger.warning("publisher: could not record the send mark for %s: %s", post_id, exc)
-        return await _hold("x_call_mark_unavailable", detail=str(exc) or type(exc).__name__)
-    if not cleared:
-        # The row is not ours any more. Say so and touch nothing: stamping an
-        # attempt here would overwrite the state of whoever owns it now.
-        await runtime.rollback_debit(post_tweet_id, owner)
-        logger.warning(
-            "publisher: claim on %s was taken before the send; standing down", post_id,
-        )
-        return await _record({
-            "post_id": post_id, "owner": owner,
-            "outcome": "claim_lost_before_post", "reason": "claim_reassigned_before_send",
-        })
+    stood_down = await _take_send_mark(
+        runtime, post_tweet_id, post_id=post_id, owner=owner,
+        claim_stamp=claim_stamp, hold=_hold,
+    )
+    if stood_down is not None:
+        return stood_down
 
     # 5. Post. On failure, refund the owner and leave the post retryable. — network reason
     try:
@@ -625,42 +964,13 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
     tweet_url = (result or {}).get("tweet_url") if isinstance(result, dict) else None
     await pleas.x_posting(runtime)
 
-    # Substitute the live X URL into each Nostr companion note and patch those
-    # blocks in the occurrence snapshot — so a recurring firing's history shows the
-    # note that actually went out, the same intent as rendered_blocks for dynamic
-    # blocks. Every {{tweet_url}} is replaced; a note without the token publishes
-    # verbatim. Guarded on tweet_url: a note is never published for an absent URL.
-    note_messages: list[str] = []
-    if nostr and tweet_url:
-        snap_blocks = list(occurrence_doc.get("blocks") or [])
-        for i, b in enumerate(snap_blocks):
-            if isinstance(b, dict) and b.get("nostr"):
-                message = str(b.get("text", "")).replace("{{tweet_url}}", tweet_url)
-                note_messages.append(message)
-                snap_blocks[i] = {**b, "text": message}
-        occurrence_doc = {**occurrence_doc, "blocks": snap_blocks}
+    occurrence_doc, note_messages, skipped_notes = _companion_notes(occurrence_doc, tweet_url)
 
-    if next_status == "scheduled":
-        # Recurring: snapshot THIS occurrence as its own Sent post (with the X
-        # URL) AND advance the recurring template — one statement, so every
-        # posting stays visible instead of collapsing into a row that silently
-        # reschedules, and so the two can never come apart. For a dynamic post the
-        # snapshot carries the RESOLVED text + a static rendered doc, so history
-        # shows exactly what went out, not the prompt.
-        held = await posts_db.record_occurrence_and_advance(
-            template_id=post_id, occurrence_id=occurrence_id,
-            npub=owner, doc=occurrence_doc, text_cache=text,
-            tweet_url=tweet_url, sent_at=sent_at.isoformat(),
-            occurrence_publish_at=str(row.get("publish_at")) if row.get("publish_at") else None,
-            next_publish_at=next_publish.isoformat() if next_publish else None,
-            claim_stamp=claim_stamp,
-        )
-    else:
-        # One-shot: the row itself becomes the Sent record.
-        held = await posts_db.mark_sent(
-            post_id, sent_at.isoformat(), "sent", None, tweet_url,
-            claim_stamp=claim_stamp, text_cache=text,
-        )
+    held = await _record_send(
+        row, post_id=post_id, next_status=next_status, next_publish=next_publish,
+        occurrence_id=occurrence_id, occurrence_doc=occurrence_doc, text=text,
+        tweet_url=tweet_url, sent_at=sent_at, claim_stamp=claim_stamp,
+    )
 
     if not held:
         # The tweet is live and we are not the owner of record — another tick
@@ -697,9 +1007,16 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 — never fail a publication over harvest setup
         logger.exception("publisher: metrics schedule failed for %s", post_id)
 
-    # Publish the Nostr companion notes LAST — the send is already recorded, so a
-    # slow relay never delays it and a relay miss never un-sends the live tweet.
-    nostr_result = await _publish_notes(runtime, owner, note_messages) if note_messages else None
+    # Nostr goes LAST — the send is already recorded, so a slow relay never
+    # delays it and a relay miss never un-sends the live tweet. The body goes
+    # when the post's channels include Nostr; companion notes as they always did.
+    nostr_post_result: dict[str, Any] | None = None
+    if nostr_options is not None:
+        nostr_post_result = await _nostr_alongside_x(
+            runtime, row, post_id=post_id, body=body, hosts=hosts,
+            occurrence_id=occurrence_id, options=nostr_options,
+        )
+    nostr_result = await _companion_result(runtime, owner, note_messages, skipped_notes)
 
     # `fallbacks` rides along on a SUCCESSFUL publication on purpose: the tweet
     # went out, but not with the words the author asked for. Without it the run
@@ -713,6 +1030,7 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
         "tweet_url": tweet_url,
         **({"fallbacks": fallbacks} if fallbacks else {}),
         **({"nostr": nostr_result} if nostr_result is not None else {}),
+        **({"nostr_post": nostr_post_result} if nostr_post_result is not None else {}),
     })
 
 

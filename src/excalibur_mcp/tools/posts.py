@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from excalibur_mcp.db import posts as posts_db
+from excalibur_mcp.nostr_post import validate_doc
 from excalibur_mcp.publisher import _as_dict, _parse_iso, upcoming_slot
 from excalibur_mcp.tools._filters import validate_search
 
@@ -96,6 +97,7 @@ async def create(
 ) -> dict[str, Any]:
     if not isinstance(doc, dict) or not doc:
         raise ValueError("doc must be a non-empty object")
+    validate_doc(doc)
     if status not in _CREATE_STATUS:
         raise ValueError(f"status must be one of {sorted(_CREATE_STATUS)}")
     if status == "scheduled" and not publish_at:
@@ -147,6 +149,10 @@ async def get(runtime: Any, tool_id: str, *, post_id: str, npub: str) -> dict[st
         "cease_at": str(row["cease_at"]) if row.get("cease_at") else None,
         "last_sent_at": str(row["last_sent_at"]) if row.get("last_sent_at") else None,
         "tweet_url": row.get("tweet_url"),
+        "nostr_event_id": row.get("nostr_event_id"),
+        "nostr_naddr": row.get("nostr_naddr"),
+        "nostr_published_at": str(row["nostr_published_at"]) if row.get("nostr_published_at") else None,
+        "nostr_relays": row.get("nostr_relays"),
         "template_id": row.get("template_id") or None,
         "last_attempt_at": str(row["last_attempt_at"]) if row.get("last_attempt_at") else None,
         "last_attempt_reason": row.get("last_attempt_reason"),
@@ -205,6 +211,8 @@ async def update(
         raise ValueError(f"status must be one of {sorted(_PATCH_STATUS)}")
     if "recurrence" in patch:
         _validate_recurrence(patch["recurrence"])
+    if "doc" in patch:
+        validate_doc(patch["doc"])
     if "title" in patch:
         # Normalize in place: trim, length-bound, blank -> NULL (clears the title).
         patch = {**patch, "title": _clean_title(patch["title"])}
