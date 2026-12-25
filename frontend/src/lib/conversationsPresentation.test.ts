@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { registerExcalibur } from "../i18n/index.ts";
 import {
-  ALL_LEADS, compactCount, runSummary, scoreTone, sourceNames, statusCounts, STATUSES, viewStatuses,
+  ALL_LEADS, compactCount, queryChannelOf, runSummary, savedQueryDirty, scoreTone, sourceNames, statusCounts, STATUSES, viewStatuses,
 } from "./conversationsPresentation.ts";
 
 await registerExcalibur();
@@ -15,6 +15,17 @@ describe("viewStatuses", () => {
     assert.deepEqual(viewStatuses(ALL_LEADS), ["new", "seen"]);
     assert.deepEqual(viewStatuses({ kind: "query", queryId: "q" }), [...STATUSES]);
     assert.deepEqual(viewStatuses({ kind: "run", runId: "r", label: "mcp" }), [...STATUSES]);
+  });
+});
+
+describe("savedQueryDirty", () => {
+  it("flags a text or channel change against the saved row", () => {
+    const saved = { query: "MCP OR tool", channel: "x" as const };
+    assert.equal(queryChannelOf("x"), "x");
+    assert.equal(queryChannelOf(undefined), "nostr");
+    assert.equal(savedQueryDirty(saved, "MCP OR tool", "x"), false);
+    assert.equal(savedQueryDirty(saved, "MCP OR tool", "nostr"), true);
+    assert.equal(savedQueryDirty(saved, "MCP", "x"), true);
   });
 });
 

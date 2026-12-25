@@ -285,19 +285,10 @@ def query_hashtags(query: str) -> list[str]:
 
 
 def note_matches_query(text: str, tags: list[str], query: str) -> bool:
-    """True when the note carries a query hashtag or every query token."""
-    tokens = query_tokens(query)
-    if not tokens:
-        return True
-    hay = (text or "").lower()
-    tagset = {t.lower() for t in tags}
-    wanted_tags = query_hashtags(query)
-    if wanted_tags and any(t in tagset or f"#{t}" in hay for t in wanted_tags):
-        return True
-    words = [t for t in tokens if t not in wanted_tags]
-    if not words:
-        return bool(wanted_tags)
-    return all(w in hay or w in tagset for w in words)
+    """True when the note satisfies the unified boolean query."""
+    from excalibur_mcp.query_grammar import matches
+
+    return matches(query, text, tags)
 
 
 def _note_tags(event: dict[str, Any], name: str) -> list[str]:

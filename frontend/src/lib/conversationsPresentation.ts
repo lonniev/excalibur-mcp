@@ -39,6 +39,19 @@ export function searchChannelOf(selected: ReadonlySet<string>): "nostr" | "x" {
   return "nostr";
 }
 
+export function queryChannelOf(channel?: string | null): "nostr" | "x" {
+  return channel === "x" ? "x" : "nostr";
+}
+
+/// True when the query bar no longer matches the saved row it was loaded from.
+export function savedQueryDirty(
+  saved: { query: string; channel?: string | null },
+  text: string,
+  channel: "nostr" | "x",
+): boolean {
+  return saved.query.trim() !== text.trim() || queryChannelOf(saved.channel) !== channel;
+}
+
 export function listChannelOf(selected: ReadonlySet<string>): "nostr" | "x" | "all" {
   if (selected.size === 1 && selected.has("nostr")) return "nostr";
   if (selected.size === 1 && selected.has("x")) return "x";

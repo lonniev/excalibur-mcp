@@ -123,6 +123,74 @@ async def test_nostr_provider_dedupes_and_excludes_self():
 
 
 @pytest.mark.asyncio
+async def test_nostr_provider_honours_boolean_or_and_nested_groups():
+    stranger = PrivateKey()
+    stranger_hex = stranger.public_key.hex()
+    frost = _note(eid="a" * 64, pubkey=stranger_hex, content="when is the last frost here?")
+    gdd = _note(eid="b" * 64, pubkey=stranger_hex, content="growing degree days for peas?")
+    mcp = _note(eid="c" * 64, pubkey=stranger_hex, content="how do I monetize an MCP server?")
+    miss = _note(eid="d" * 64, pubkey=stranger_hex, content="MCP server documentation only")
+
+    async def fake_query(filters, relays):
+        kinds = (filters[0] or {}).get("kinds") if filters else None
+        if kinds == [0]:
+            return []
+        if filters and filters[0].get("#e"):
+            return []
+        return [frost, gdd, mcp, miss]
+
+    grower = '("growing degree days" OR "frost date" OR "last frost")'
+    with patch("excalibur_mcp.lead_providers.query_events", new=fake_query):
+        out = await NostrLeadProvider().search(
+            query_text=grower, max_posts=50, since_ts=None, weights={},
+            exclude_pubkeys=set(), relays=["wss://relay.example"],
+            now=NOW,
+        )
+    ids = {r["native_id"] for r in out["rows"]}
+    assert "a" * 64 in ids
+    assert "b" * 64 in ids
+    assert "c" * 64 not in ids
+
+    nested = '("MCP server" OR "MCP tool") (monetize OR monetization)'
+    with patch("excalibur_mcp.lead_providers.query_events", new=fake_query):
+        out = await NostrLeadProvider().search(
+            query_text=nested, max_posts=50, since_ts=None, weights={},
+            exclude_pubkeys=set(), relays=["wss://relay.example"],
+            now=NOW,
+        )
+    ids = {r["native_id"] for r in out["rows"]}
+    assert "c" * 64 in ids
+    assert "d" * 64 not in ids
+
+
+@pytest.mark.asyncio
+async def test_nostr_nip50_search_uses_positive_leaves():
+    seen_search: list[str] = []
+
+    async def fake_query(filters, relays):
+        if filters and filters[0].get("search"):
+            seen_search.append(str(filters[0]["search"]))
+            return []
+        if filters and (filters[0] or {}).get("kinds") == [0]:
+            return []
+        if filters and (filters[0] or {}).get("#e"):
+            return []
+        return []
+
+    q = '("MCP server" OR "MCP tool") (monetize OR monetization) lang:en -is:retweet'
+    with patch("excalibur_mcp.lead_providers.query_events", new=fake_query):
+        await NostrLeadProvider().search(
+            query_text=q, max_posts=50, since_ts=None, weights={},
+            exclude_pubkeys=set(), relays=["wss://relay.example"],
+            now=NOW,
+        )
+    assert seen_search
+    assert '"MCP server"' in seen_search[0]
+    assert "lang:en" not in seen_search[0]
+    assert "-is:retweet" not in seen_search[0]
+
+
+@pytest.mark.asyncio
 async def test_find_nostr_stores_channel_and_excludes_agent():
     runtime = SimpleNamespace(rollback_debit=AsyncMock())
     agent_hex = "11" * 32

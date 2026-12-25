@@ -81,7 +81,7 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={channel === "x" ? t("ui.conversationQueryEditor.queryPlaceholder") : t("ui.conversationQueryEditor.queryPlaceholderNostr")}
+          placeholder={t("ui.conversationQueryEditor.queryPlaceholder")}
           maxLength={channel === "x" ? MAX_CLAUSE : 500}
           className={`min-w-72 flex-1 ${INPUT}`}
         />
