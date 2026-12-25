@@ -725,15 +725,16 @@ async def get_nostr_agent(npub: PatronNpub = "") -> dict:
     """Read your Nostr agent's public identity (free).
 
     Returns ``{provisioned: true, agent_npub, agent_pubkey_hex, nip05, lud16,
-    display_name, about, picture, relays, profile_event_id, relay_list_event_id}``
-    or ``{provisioned: false}`` before ``provision_nostr_agent`` has run. Never
-    returns key material.
+    display_name, about, picture, relays, extra_relays, profile_event_id,
+    relay_list_event_id}`` or ``{provisioned: false}`` before
+    ``provision_nostr_agent`` has run. ``relays`` is the published list
+    (first-party, extras, DPYC registry). Never returns key material.
     """
     from excalibur_mcp import nostr_agent
     from excalibur_mcp.db import nostr_agents as agents_db
 
     row = await agents_db.get_agent(npub)
-    return nostr_agent.public_identity(row) if row else {"provisioned": False}
+    return await nostr_agent.public_identity(row) if row else {"provisioned": False}
 
 
 @tool
@@ -807,6 +808,15 @@ async def publish_nostr_post(
     )
     if not result["success"]:
         await runtime.rollback_debit(tool_id, npub)
+        return result
+    from excalibur_mcp.publisher import record_adhoc_nostr_publish
+
+    post_id = await record_adhoc_nostr_publish(
+        npub=npub, content=content.strip(), options=options, result=result,
+        title=title or None,
+    )
+    if post_id:
+        result = {**result, "post_id": post_id}
     return result
 
 

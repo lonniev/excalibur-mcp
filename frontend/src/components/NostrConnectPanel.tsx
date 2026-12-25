@@ -81,8 +81,11 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
     setAbout(a.about ?? "");
     setNip05(a.nip05 ?? "");
     setLud16(a.lud16 ?? "");
-    // The stored list always leads with the first-party relay; show only the extras.
-    setRelays((a.relays ?? []).filter((r) => r !== "wss://relay.tollbooth-dpyc.org").join("\n"));
+    // ``relays`` is the published list (first-party + extras + DPYC registry).
+    // The extras box edits only the patron's stored extras.
+    const extras = a.extra_relays
+      ?? (a.relays ?? []).filter((r) => r !== "wss://relay.tollbooth-dpyc.org");
+    setRelays(extras.join("\n"));
   }
 
   async function load() {

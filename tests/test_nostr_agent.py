@@ -308,14 +308,16 @@ async def test_load_signer_unseals_and_never_prints_the_key(store, monkeypatch):
     assert signer.secret_hex not in repr(signer)
 
 
-def test_public_identity_carries_no_key_material():
+async def test_public_identity_carries_no_key_material():
     pubkey = PrivateKey().public_key
     row = {"pubkey_hex": pubkey.hex(), "nip05": None, "display_name": "eXcalibur agent",
            "about": "", "picture": None, "relays": [PRIMAL], "nsec_ciphertext": "sealed",
            "profile_event_id": "e1", "relay_list_event_id": "e2"}
-    out = nostr_agent.public_identity(row)
+    out = await nostr_agent.public_identity(row)
     assert out["agent_npub"] == pubkey.bech32()
-    assert out["relays"] == [nostr_agent.FIRST_PARTY_RELAY, PRIMAL]
+    # Published list: first-party, extras, then the DPYC registry (autouse stub).
+    assert out["relays"] == [nostr_agent.FIRST_PARTY_RELAY, PRIMAL, DAMUS]
+    assert out["extra_relays"] == [PRIMAL]
     assert "sealed" not in json.dumps(out)
 
 

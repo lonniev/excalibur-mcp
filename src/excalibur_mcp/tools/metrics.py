@@ -219,10 +219,11 @@ async def backfill_schedule_for_sent(
     post = await posts_db.get_post(npub, pid)
     if not post:
         return {"success": False, "error_code": "post_not_found"}
-    from excalibur_mcp.metrics_harvest import schedule_nostr_after_send
+    from excalibur_mcp.metrics_harvest import parse_sent_at, schedule_nostr_after_send
 
     url = post.get("tweet_url")
     tid = tweet_id_from_url(url)
+    sent_at = parse_sent_at(post.get("last_sent_at"))
     n = 0
     if tid:
         n += await schedule_after_send(
@@ -230,6 +231,7 @@ async def backfill_schedule_for_sent(
             tweet_id=tid,
             tweet_url=url,
             npub=npub,
+            sent_at=sent_at,
             doc=post.get("doc"),
             text=post.get("text_cache"),
             voice_id=npub,
@@ -242,9 +244,11 @@ async def backfill_schedule_for_sent(
             npub=npub,
             event_id=event_id,
             naddr=naddr,
+            sent_at=sent_at,
             doc=post.get("doc"),
             text=post.get("text_cache"),
             voice_id=npub,
+            catch_up=True,
         )
     if not tid and not event_id and not naddr:
         return {"success": False, "error_code": "no_native_id", "error": "Post has no tweet_url or Nostr id."}

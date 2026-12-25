@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from excalibur_mcp.bolt11 import bolt11_amount_sats
 from excalibur_mcp.channels import CHANNEL_NOSTR, CHANNEL_X
 from excalibur_mcp.nostr_agent import FIRST_PARTY_RELAY, publish_relays
-from excalibur_mcp.nostr_query import query_events, unique_relays
+from excalibur_mcp.nostr_query import query_relays, unique_relays
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,13 @@ KIND_REPOST = 6
 KIND_REACTION = 7
 KIND_GENERIC_REPOST = 16
 KIND_ZAP_RECEIPT = 9735
+
+# Common zap-provider relays. ``wss://relay.nostr.band`` stays off this list:
+# it was removed from relays.json on 2026-12-23 after failing the TLS handshake.
+ZAP_PROVIDER_RELAYS: tuple[str, ...] = (
+    "wss://yabu.me",
+    "wss://nostr.data.haus",
+)
 
 
 class MetricsProvider(Protocol):
@@ -205,9 +212,15 @@ class NostrMetricsProvider:
             extra,
             _relays_from_post(post),
             registry,
+            ZAP_PROVIDER_RELAYS,
         )
-        events = await query_events(nostr_filters(event_id=event_id, a_tag=a_tag), relays)
-        tallied = tally_nostr_events(events, event_id=event_id, a_tag=a_tag)
+        report = await query_relays(nostr_filters(event_id=event_id, a_tag=a_tag), relays)
+        tallied = tally_nostr_events(report.events, event_id=event_id, a_tag=a_tag)
+        raw = dict(tallied.get("raw") or {})
+        raw["relays_queried"] = list(report.queried)
+        raw["relays_responded"] = list(report.responded)
+        raw["relays_missed"] = list(report.missed)
+        tallied["raw"] = raw
         native = event_id or naddr
         return {
             "tweet_id": None,

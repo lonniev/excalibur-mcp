@@ -292,6 +292,52 @@ async def create_post(
     return row
 
 
+async def find_by_nostr_event_id(npub: str, event_id: str) -> dict[str, Any] | None:
+    """Find a live post already stamped with this Nostr event id."""
+    eid = str(event_id or "").strip()
+    if not eid:
+        return None
+    return await fetchrow(
+        """
+        SELECT id::text AS post_id, status, nostr_event_id, nostr_naddr
+        FROM posts
+        WHERE npub = $1 AND nostr_event_id = $2 AND status <> 'archived'
+        ORDER BY created_at ASC
+        LIMIT 1
+        """,
+        npub,
+        eid,
+    )
+
+
+async def list_sent_nostr_without_harvest_jobs(*, limit: int = 8) -> list[dict[str, Any]]:
+    """Sent Nostr posts that have no Nostr harvest jobs yet.
+
+    Bounded so a scheduler tick cannot enqueue the whole corpus at once.
+    """
+    lim = max(1, min(50, int(limit)))
+    return await fetch(
+        """
+        SELECT id::text AS post_id, npub, nostr_event_id, nostr_naddr,
+               last_sent_at, doc, text_cache
+        FROM posts p
+        WHERE p.status = 'sent'
+          AND (
+            NULLIF(BTRIM(COALESCE(p.nostr_event_id, '')), '') IS NOT NULL
+            OR NULLIF(BTRIM(COALESCE(p.nostr_naddr, '')), '') IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM metrics_harvest_job j
+            WHERE j.post_id = p.id
+              AND COALESCE(NULLIF(j.channel, ''), 'x') = 'nostr'
+          )
+        ORDER BY p.last_sent_at ASC NULLS LAST, p.created_at ASC
+        LIMIT $1
+        """,
+        lim,
+    )
+
+
 async def find_by_req_id(npub: str, client_req_id: str) -> dict[str, Any] | None:
     """Find a live post previously created with this client_req_id (create dedup)."""
     if not client_req_id:

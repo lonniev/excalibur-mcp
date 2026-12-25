@@ -38,12 +38,54 @@ HARVEST_CADENCE: tuple[tuple[str, int], ...] = (
 )
 MAX_HARVEST_AGE_DAYS = 28
 MAX_HARVEST_ATTEMPTS = 5
+# Per harvest tick: schedule at most this many historical Nostr posts so a
+# backfill cannot fan every missed note out to every relay at once.
+NOSTR_BACKFILL_PER_TICK = 8
 
 _TWEET_ID_RE = re.compile(
     r"(?:x\.com|twitter\.com)/\S*?status(?:es)?/(\d+)", re.IGNORECASE
 )
 
 CADENCE_OFFSETS: dict[str, int] = {k: s for k, s in HARVEST_CADENCE}
+
+
+def parse_sent_at(value: Any) -> datetime | None:
+    """A stored send timestamp as aware UTC, or ``None`` when unreadable."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        raw = str(value).strip().replace("Z", "+00:00")
+        if " " in raw and "T" not in raw:
+            raw = raw.replace(" ", "T", 1)
+        if raw.endswith("+00"):
+            raw = raw + ":00"
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def pull_forward_if_none_due(
+    jobs: list[dict[str, Any]], *, now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """If every job is still in the future, make the earliest one due now.
+
+    Backfill uses this when ``last_sent_at`` is missing (cadence would otherwise
+    start at +15m from now) so a historical note is harvested on the next tick.
+    """
+    if not jobs:
+        return jobs
+    when = now or datetime.now(timezone.utc)
+    if any(j["due_at"] <= when for j in jobs):
+        return jobs
+    earliest = min(jobs, key=lambda j: j["due_at"])
+    earliest["due_at"] = when
+    return jobs
 
 
 def tweet_id_from_url(url: str | None) -> str | None:
@@ -239,8 +281,14 @@ async def schedule_nostr_after_send(
     text: str | None = None,
     voice_id: str | None = None,
     link_placement: str | None = None,
+    catch_up: bool = False,
 ) -> int:
-    """Schedule Nostr harvest jobs after a successful Nostr publication."""
+    """Schedule Nostr harvest jobs after a successful Nostr publication.
+
+    ``catch_up`` is for backfill: if the original send time is unknown, every
+    cadence offset would otherwise sit in the future and the note would wait
+    15 minutes for its first harvest. Live sends leave ``catch_up`` off.
+    """
     native = (event_id or "").strip() or (naddr or "").strip()
     if not native:
         logger.warning("schedule_nostr_after_send: no nostr id for post %s", post_id)
@@ -259,6 +307,8 @@ async def schedule_nostr_after_send(
         channel="nostr",
         native_id=native,
     )
+    if catch_up:
+        pull_forward_if_none_due(jobs)
     try:
         n = await metrics_db.schedule_jobs(jobs)
         logger.info("metrics: scheduled %d Nostr harvest jobs for post %s id %s", n, post_id, native)
@@ -339,23 +389,83 @@ async def _harvest_with_provider(provider: Any, job: dict[str, Any]) -> dict[str
     }
 
 
+async def backfill_missing_nostr_harvests(
+    runtime: Any = None, *, limit: int = NOSTR_BACKFILL_PER_TICK,
+) -> dict[str, Any]:
+    """Idempotently schedule harvests for sent Nostr posts that have none yet.
+
+    Harvest jobs used to be written only at send time, so notes published
+    before Nostr harvesting shipped never entered the queue. This sweep finds
+    a bounded batch of those rows and runs them through
+    ``backfill_schedule_for_sent``, which is itself idempotent
+    (``ON CONFLICT DO NOTHING``).
+    """
+    from excalibur_mcp.db import posts as posts_db
+    from excalibur_mcp.tools.metrics import backfill_schedule_for_sent
+
+    try:
+        rows = await posts_db.list_sent_nostr_without_harvest_jobs(limit=limit)
+    except Exception:  # noqa: BLE001 — a missed sweep is retried next tick
+        logger.exception("metrics: listing Nostr posts missing harvest jobs failed")
+        return {"posts": 0, "scheduled": 0, "failed": 0}
+
+    scheduled = 0
+    failed = 0
+    for row in rows:
+        npub = str(row.get("npub") or "")
+        post_id = str(row.get("post_id") or "")
+        if not npub or not post_id:
+            failed += 1
+            continue
+        try:
+            out = await backfill_schedule_for_sent(runtime, npub=npub, post_id=post_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("metrics: Nostr harvest backfill failed for %s", post_id)
+            failed += 1
+            continue
+        if out.get("success"):
+            scheduled += int(out.get("scheduled") or 0)
+        else:
+            failed += 1
+    if rows:
+        logger.info(
+            "metrics: Nostr harvest backfill posts=%d scheduled=%d failed=%d",
+            len(rows), scheduled, failed,
+        )
+    return {"posts": len(rows), "scheduled": scheduled, "failed": failed}
+
+
 async def process_due_harvests(runtime: Any, channel: str | None = None) -> dict[str, Any]:
     """One harvest sweep: claim due jobs, fetch metrics per owner, append snapshots.
 
     Hooked from the scheduler tick. Groups jobs by npub so each patron's OAuth
-    session is restored once per sweep.
+    session is restored once per sweep. A bounded Nostr backfill runs first so
+    historical notes that never received harvest jobs become due on this tick.
     """
+    backfill: dict[str, Any] = {"posts": 0, "scheduled": 0, "failed": 0}
+    if channel in (None, "", "nostr"):
+        try:
+            backfill = await backfill_missing_nostr_harvests(runtime)
+        except Exception:  # noqa: BLE001 — backfill must never sink a harvest sweep
+            logger.exception("metrics: Nostr harvest backfill sweep failed")
+
     now = datetime.now(timezone.utc)
     try:
         jobs = await metrics_db.claim_due_jobs(now.isoformat())
     except Exception:  # noqa: BLE001
         logger.exception("metrics: claim_due_jobs failed")
-        return {"kind": "harvest", "captured": [], "failed": [], "processed": 0}
+        return {
+            "kind": "harvest", "captured": [], "failed": [], "processed": 0,
+            "backfill": backfill,
+        }
 
     if channel in ("x", "nostr"):
         jobs = [j for j in jobs if (j.get("channel") or "x") == channel]
     if not jobs:
-        return {"kind": "harvest", "captured": [], "failed": [], "processed": 0}
+        return {
+            "kind": "harvest", "captured": [], "failed": [], "processed": 0,
+            "backfill": backfill,
+        }
 
     by_owner: dict[str, list[dict[str, Any]]] = {}
     for j in jobs:
@@ -426,6 +536,7 @@ async def process_due_harvests(runtime: Any, channel: str | None = None) -> dict
         "captured": captured,
         "failed": failed,
         "processed": len(captured) + len(failed),
+        "backfill": backfill,
     }
     logger.info(
         "metrics harvest: captured=%d failed=%d", len(captured), len(failed)

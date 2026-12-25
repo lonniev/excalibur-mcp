@@ -297,6 +297,7 @@ export interface NostrAgentIdentity {
   about?: string | null;
   picture?: string | null;
   relays?: string[];
+  extra_relays?: string[];
   profile_event_id?: string | null;
   relay_list_event_id?: string | null;
   success?: boolean;

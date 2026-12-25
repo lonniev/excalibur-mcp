@@ -199,7 +199,7 @@ async def test_harvest_phase_runs_after_resolve(_stub_harvest):
     _stub_harvest.assert_awaited_once_with(rt)
     assert out["harvest"]["processed"] == 1
     assert out["processed"] == 1  # resolve 0 + harvest 1
-    assert out["who"]["contract"] == "recover-post-resolve-harvest/1"
+    assert out["who"]["contract"] == "recover-post-resolve-harvest/2"
 
 
 @pytest.mark.asyncio

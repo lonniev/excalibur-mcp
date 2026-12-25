@@ -105,7 +105,7 @@ async def test_lud16_is_stored_published_and_returned(store, published):
     meta = _profile(published)
     assert meta["lud16"] == "me@coinos.io" and meta["bot"] is True
     row = await agents_db.get_agent(PATRON)
-    assert nostr_agent.public_identity(row)["lud16"] == "me@coinos.io"
+    assert (await nostr_agent.public_identity(row))["lud16"] == "me@coinos.io"
 
 
 async def test_lud16_omitted_keeps_and_empty_clears(store, published):

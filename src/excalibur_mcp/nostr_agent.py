@@ -468,8 +468,15 @@ async def provision(
     }
 
 
-def public_identity(row: dict[str, Any]) -> dict[str, Any]:
-    """The agent row a patron may see: no key material of any kind."""
+async def public_identity(row: dict[str, Any]) -> dict[str, Any]:
+    """The agent row a patron may see: no key material of any kind.
+
+    ``relays`` is the published list (first-party, extras, DPYC registry) —
+    the same set ``load_signer`` and NIP-65 announce. ``extra_relays`` keeps
+    the patron's stored extras so the connect panel can edit them without
+    writing the registry back as extras.
+    """
+    extra = _unique(list(row.get("relays") or []))
     return {
         "provisioned": True,
         "agent_npub": _agent_npub(row["pubkey_hex"]),
@@ -479,7 +486,8 @@ def public_identity(row: dict[str, Any]) -> dict[str, Any]:
         "display_name": row.get("display_name"),
         "about": row.get("about"),
         "picture": row.get("picture"),
-        "relays": _unique([FIRST_PARTY_RELAY, *(row.get("relays") or [])]),
+        "relays": await publish_relays(extra),
+        "extra_relays": extra,
         "profile_event_id": row.get("profile_event_id"),
         "relay_list_event_id": row.get("relay_list_event_id"),
     }

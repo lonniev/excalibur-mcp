@@ -13,6 +13,7 @@ import json
 import logging
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from tollbooth.relay_fanout import fan_out
@@ -21,6 +22,16 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT = 6.0
 _FANOUT_DEADLINE = 8.0
+
+
+@dataclass(frozen=True, slots=True)
+class RelayQueryReport:
+    """Deduped authentic events plus which relays answered the REQ."""
+
+    events: list[dict[str, Any]]
+    queried: list[str]
+    responded: list[str]
+    missed: list[str]
 
 
 def _event_id(ev: object) -> str | None:
@@ -70,41 +81,68 @@ def dedupe_events(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _fetch_one(relay_url: str, filters: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """REQ ``filters`` on one relay until EOSE or timeout. Failures return []."""
+    """REQ ``filters`` on one relay until EOSE or timeout.
+
+    A connection or protocol failure raises so the fan-out can mark the relay
+    missed. An empty list is a successful answer that held no matching events.
+    """
     import websocket  # type: ignore[import-untyped]
 
     found: list[dict[str, Any]] = []
+    ws = websocket.create_connection(relay_url, timeout=_TIMEOUT)
+    sub = f"exq-{int(time.time() * 1000)}"
     try:
-        ws = websocket.create_connection(relay_url, timeout=_TIMEOUT)
-        sub = f"exq-{int(time.time() * 1000)}"
-        try:
-            ws.settimeout(_TIMEOUT)
-            ws.send(json.dumps(["REQ", sub, *filters]))
-            deadline = time.time() + _TIMEOUT
-            while time.time() < deadline:
-                raw = ws.recv()
-                try:
-                    msg = json.loads(raw)
-                except (TypeError, ValueError):
-                    continue
-                if not isinstance(msg, list) or not msg:
-                    continue
-                if msg[0] == "EOSE":
-                    break
-                if msg[0] == "EVENT" and len(msg) >= 3:
-                    ok = authentic_event(msg[2])
-                    if ok is not None:
-                        found.append(ok)
+        ws.settimeout(_TIMEOUT)
+        ws.send(json.dumps(["REQ", sub, *filters]))
+        deadline = time.time() + _TIMEOUT
+        while time.time() < deadline:
+            raw = ws.recv()
             try:
-                ws.send(json.dumps(["CLOSE", sub]))
-            except Exception:  # noqa: BLE001
-                pass
-        finally:
-            ws.close()
-    except Exception as exc:  # noqa: BLE001 — one relay must not fail the fan-out
-        logger.debug("nostr query from %s failed: %s", relay_url, exc)
-        return []
+                msg = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(msg, list) or not msg:
+                continue
+            if msg[0] == "EOSE":
+                break
+            if msg[0] == "EVENT" and len(msg) >= 3:
+                ok = authentic_event(msg[2])
+                if ok is not None:
+                    found.append(ok)
+        try:
+            ws.send(json.dumps(["CLOSE", sub]))
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        ws.close()
     return found
+
+
+def query_relays_sync(
+    filters: Sequence[dict[str, Any]],
+    relays: Sequence[str],
+) -> RelayQueryReport:
+    """Fan ``filters`` out and report events plus queried / responding relays."""
+    urls = [u for u in relays if isinstance(u, str) and u.strip()]
+    if not urls or not filters:
+        return RelayQueryReport(events=[], queried=list(urls), responded=[], missed=list(urls))
+    collected: list[dict[str, Any]] = []
+    responded: list[str] = []
+    missed: list[str] = []
+    for outcome in fan_out(urls, lambda url: _fetch_one(url, filters), deadline=_FANOUT_DEADLINE):
+        if outcome.ok:
+            responded.append(outcome.relay)
+            if outcome.value:
+                collected.extend(outcome.value)
+        else:
+            missed.append(outcome.relay)
+            logger.debug("nostr query from %s failed: %s", outcome.relay, outcome.error)
+    return RelayQueryReport(
+        events=dedupe_events(collected),
+        queried=list(urls),
+        responded=responded,
+        missed=missed,
+    )
 
 
 def query_events_sync(
@@ -112,14 +150,15 @@ def query_events_sync(
     relays: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Fan ``filters`` out to ``relays`` and return deduped authentic events."""
-    urls = [u for u in relays if isinstance(u, str) and u.strip()]
-    if not urls or not filters:
-        return []
-    collected: list[dict[str, Any]] = []
-    for outcome in fan_out(urls, lambda url: _fetch_one(url, filters), deadline=_FANOUT_DEADLINE):
-        if outcome.ok and outcome.value:
-            collected.extend(outcome.value)
-    return dedupe_events(collected)
+    return query_relays_sync(filters, relays).events
+
+
+async def query_relays(
+    filters: Sequence[dict[str, Any]],
+    relays: Sequence[str],
+) -> RelayQueryReport:
+    """Async wrapper around :func:`query_relays_sync`."""
+    return await asyncio.to_thread(query_relays_sync, filters, relays)
 
 
 async def query_events(
@@ -127,7 +166,7 @@ async def query_events(
     relays: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Async wrapper: relay I/O is blocking websockets, same as publish."""
-    return await asyncio.to_thread(query_events_sync, filters, relays)
+    return (await query_relays(filters, relays)).events
 
 
 def unique_relays(*groups: Iterable[str]) -> list[str]:
