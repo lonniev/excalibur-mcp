@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   CHANNELS,
+  channelsFilterParam,
   channelsFromDoc,
   defaultChannelsForNewPost,
   initialChannels,
@@ -70,6 +71,17 @@ describe("per-patron persistence", () => {
     assert.equal(loadDefaultChannels("npubA", store), null);
     store.setItem("excalibur:channel-defaults:npubA", "{not json");
     assert.equal(loadDefaultChannels("npubA", store), null);
+  });
+});
+
+describe("channelsFilterParam", () => {
+  it("omits the filter when none or every channel is selected", () => {
+    assert.equal(channelsFilterParam(new Set()), undefined);
+    assert.equal(channelsFilterParam(new Set(["nostr", "x"])), undefined);
+  });
+  it("joins a strict subset in registry order", () => {
+    assert.equal(channelsFilterParam(new Set(["nostr"])), "nostr");
+    assert.equal(channelsFilterParam(new Set(["x"])), "x");
   });
 });
 

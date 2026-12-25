@@ -170,6 +170,7 @@ async def list_(
     template_id: str = "",
     sent_hour: int | None = None,
     time_zone: str = "",
+    channels: str = "",
 ) -> dict[str, Any]:
     # Coerce sent_hour from tool wire (may arrive as str/float); invalid → None.
     hour: int | None = None
@@ -186,6 +187,7 @@ async def list_(
         template_id=_require_uuid(template_id) if template_id else None,
         sent_hour=hour,
         time_zone=time_zone or None,
+        channels=channels or None,
     )
 
 

@@ -10,6 +10,8 @@ import { useT } from "../i18n";
 import { listPosts, type PostSummary } from "../lib/mcp";
 import { countsOf, occurrencesIn, type Occurrence, type OccurrenceKind } from "../lib/occurrences";
 import { refreshStyles } from "../lib/packageStyles";
+import ChannelFilter from "./ChannelFilter";
+import { channelsFilterParam, type ChannelId } from "../lib/channels";
 
 const MARK: Record<OccurrenceKind, string> = { sent: "✅", coming: "🕒", paused: "⏸️" };
 const KINDS: OccurrenceKind[] = ["sent", "coming", "paused"];
@@ -66,6 +68,9 @@ export default function CalendarPage() {
   const [sent, setSent] = useState<PostSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Empty = every channel. A subset is sent on both listings so the month
+  // only lays posts destined for or sent on those channels.
+  const [channelSel, setChannelSel] = useState<Set<ChannelId>>(() => new Set());
 
   const load = useCallback(async () => {
     if (!shown) return;
@@ -73,10 +78,11 @@ export default function CalendarPage() {
     if (!bounds) return;
     setLoading(true);
     setError(null);
+    const channels = channelsFilterParam(channelSel);
     try {
       const [up, done] = await Promise.all([
-        allPosts({ status: UPCOMING, sortCol: "scheduled", sortDir: "asc" }),
-        allPosts({ status: "sent", dateField: "sent", dateFrom: bounds.from, dateTo: bounds.to, sortCol: "created", sortDir: "asc" }),
+        allPosts({ status: UPCOMING, sortCol: "scheduled", sortDir: "asc", channels }),
+        allPosts({ status: "sent", dateField: "sent", dateFrom: bounds.from, dateTo: bounds.to, sortCol: "created", sortDir: "asc", channels }),
       ]);
       setUpcoming(up);
       setSent(done);
@@ -85,7 +91,16 @@ export default function CalendarPage() {
     } finally {
       setLoading(false);
     }
-  }, [shown, timeZone]);
+  }, [shown, timeZone, channelSel]);
+
+  function toggleChannel(id: ChannelId) {
+    setChannelSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   useEffect(() => { void load(); }, [load]);
 
@@ -110,6 +125,7 @@ export default function CalendarPage() {
           <RefreshButton onRefresh={load} busy={loading} label={t("ui.calendarPage.refresh")} classNames={refreshStyles.header} />
         </div>
       </div>
+      <ChannelFilter selected={channelSel} onToggle={toggleChannel} disabled={loading} />
       {error && <p className="text-sm text-red-600 dark:text-red-400 text-right">{error}</p>}
       <MonthCalendar
         events={events}

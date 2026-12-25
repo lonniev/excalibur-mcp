@@ -132,6 +132,17 @@ async def test_list_threads_search_and_dates_to_db():
 
 
 @pytest.mark.asyncio
+async def test_list_threads_channels_to_db():
+    with patch.object(posts_tools.posts_db, "list_posts",
+                      new=AsyncMock(return_value={"posts": [], "total": 0, "page": 0, "page_size": 25})) as lp:
+        await posts_tools.list_(
+            _runtime(), TOOL, status="", sort_col="created", sort_dir="desc",
+            page=0, page_size=25, npub=NPUB, channels="nostr",
+        )
+    assert lp.await_args.kwargs["channels"] == "nostr"
+
+
+@pytest.mark.asyncio
 async def test_list_threads_sent_hour_and_time_zone_to_db():
     """#506 — chart deep-link hour filter reaches the DB layer."""
     with patch.object(posts_tools.posts_db, "list_posts",

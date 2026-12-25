@@ -1054,6 +1054,12 @@ export const en = {
   "ui.nostrConnectPanel.saved": "Profile published.",
   "ui.nostrConnectPanel.savedNoRelay": "Saved, but no relay accepted the announcement yet.",
   "ui.nostrConnectPanel.saveFailed": "Couldn't save the Nostr agent.",
+  // ChannelFilter.tsx — Posts and Calendar multi-select
+  "ui.channelFilter.label": "Channels",
+  // {{channel}} is a channel brand name such as X or Nostr.
+  "ui.channelFilter.showing": "Showing {{channel}} posts — click to hide",
+  "ui.channelFilter.hiding": "Filter to {{channel}} posts — click to show",
+  "ui.channelFilter.allHint": "Showing every channel",
   "ui.channelPicker.postTo": "Post to",
   "ui.channelPicker.notConnected": "{{channel}} is not connected",
   "ui.channelPicker.connectPrompt": "{{channel}} isn't connected yet.",

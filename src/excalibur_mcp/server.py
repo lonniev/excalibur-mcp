@@ -965,6 +965,7 @@ async def list_posts(
     template_id: str = "",
     sent_hour: int | None = None,
     time_zone: str = "",
+    channels: str = "",
     npub: PatronNpub = "",
 ) -> dict:
     """List your stored posts, server-side sorted, filtered, and offset-paginated.
@@ -980,10 +981,14 @@ async def list_posts(
     (default ``created``). ``template_id`` filters to the sent occurrences a recurring
     template fired. ``sent_hour`` (0–23) with ``time_zone`` (IANA) keeps only posts
     whose ``last_sent_at`` local wall hour in that zone matches — used by the
-    Performance time-of-day chart deep-link. ``page`` is 0-indexed; ``page_size``
+    Performance time-of-day chart deep-link. ``channels`` is one channel or a
+    comma-separated set of ``x`` / ``nostr``; a post matches when it is destined
+    for or was sent on any selected channel (OR). Blank, or every channel, lists
+    every post. ``page`` is 0-indexed; ``page_size``
     is 1..100. Each row carries ``is_recurring``, ``recurrence`` and ``cease_at``
     (the pattern a recurring post repeats on, and when it stops), ``has_dynamic``,
-    and ``template_id`` (set on sent occurrences).
+    ``template_id`` (set on sent occurrences), and ``channels`` (``{x, nostr}``
+    membership, including delivery evidence on sent posts).
     Returns ``{posts:[…], total, page, page_size}`` reflecting the filtered set.
 
     Args:
@@ -1007,6 +1012,8 @@ async def list_posts(
         sent_hour: Local wall-clock hour 0..23 of ``last_sent_at`` in
             ``time_zone``; null for no filter.
         time_zone: IANA time zone (e.g. ``America/New_York``) for ``sent_hour``.
+        channels: One channel or a comma-separated set of ``x`` and ``nostr``;
+            blank lists every channel.
     """
     from excalibur_mcp.tools import posts as posts_tools
 
@@ -1017,6 +1024,7 @@ async def list_posts(
         search=search, date_from=date_from, date_to=date_to, date_field=date_field,
         template_id=template_id,
         sent_hour=sent_hour, time_zone=time_zone,
+        channels=channels,
     )
 
 
