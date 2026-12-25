@@ -21,14 +21,15 @@ _SNAPSHOT_COLS = (
     "id::text AS snapshot_id, post_id::text AS post_id, tweet_id, npub, "
     "captured_at, t_offset, impressions, likes, replies, reposts, quotes, "
     "bookmarks, url_link_clicks, user_profile_clicks, link_placement, "
-    "snippet_ids, voice_id, cadence_key"
+    "snippet_ids, voice_id, cadence_key, channel, native_id, reactions, "
+    "zaps_count, zaps_sats"
 )
 
 
 async def insert_snapshot(
     *,
     post_id: str,
-    tweet_id: str,
+    tweet_id: str | None,
     npub: str,
     t_offset: int,
     impressions: int | None,
@@ -44,16 +45,23 @@ async def insert_snapshot(
     voice_id: str | None,
     cadence_key: str | None,
     raw: dict[str, Any] | None = None,
+    channel: str = "x",
+    native_id: str | None = None,
+    reactions: int | None = None,
+    zaps_count: int | None = None,
+    zaps_sats: int | None = None,
 ) -> dict[str, Any]:
     """Append one metrics snapshot. Never upserts — history is the asset."""
+    native = native_id if native_id is not None else tweet_id
     row = await fetchrow(
         """
         INSERT INTO post_metrics_snapshot
             (post_id, tweet_id, npub, t_offset, impressions, likes, replies,
              reposts, quotes, bookmarks, url_link_clicks, user_profile_clicks,
-             link_placement, snippet_ids, voice_id, cadence_key, raw)
+             link_placement, snippet_ids, voice_id, cadence_key, raw,
+             channel, native_id, reactions, zaps_count, zaps_sats)
         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                $14::jsonb, $15, $16, $17::jsonb)
+                $14::jsonb, $15, $16, $17::jsonb, $18, $19, $20, $21, $22)
         RETURNING id::text AS snapshot_id, captured_at
         """,
         post_id,
@@ -73,14 +81,34 @@ async def insert_snapshot(
         voice_id,
         cadence_key,
         json.dumps(raw) if raw is not None else None,
+        channel or "x",
+        native,
+        reactions,
+        zaps_count,
+        zaps_sats,
     )
     if not row:
         raise RuntimeError("insert_snapshot: INSERT … RETURNING returned no row")
     return row
 
 
-async def list_snapshots(npub: str, post_id: str) -> list[dict[str, Any]]:
+async def list_snapshots(
+    npub: str, post_id: str, *, channel: str | None = None,
+) -> list[dict[str, Any]]:
     """Raw snapshot series for one post, owner-scoped, oldest first."""
+    if channel in ("x", "nostr"):
+        return await fetch(
+            f"""
+            SELECT {_SNAPSHOT_COLS}
+            FROM post_metrics_snapshot
+            WHERE npub = $1 AND post_id = $2::uuid
+              AND COALESCE(NULLIF(channel, ''), 'x') = $3
+            ORDER BY captured_at ASC, t_offset ASC
+            """,
+            npub,
+            post_id,
+            channel,
+        )
     return await fetch(
         f"""
         SELECT {_SNAPSHOT_COLS}
@@ -111,8 +139,19 @@ async def list_latest_by_post(
     )
 
 
-async def list_all_for_npub(npub: str) -> list[dict[str, Any]]:
+async def list_all_for_npub(npub: str, *, channel: str | None = None) -> list[dict[str, Any]]:
     """Every snapshot for a patron — used for derived cohort stats."""
+    if channel in ("x", "nostr"):
+        return await fetch(
+            f"""
+            SELECT {_SNAPSHOT_COLS}
+            FROM post_metrics_snapshot
+            WHERE npub = $1 AND COALESCE(NULLIF(channel, ''), 'x') = $2
+            ORDER BY captured_at ASC
+            """,
+            npub,
+            channel,
+        )
     return await fetch(
         f"""
         SELECT {_SNAPSHOT_COLS}
@@ -131,6 +170,7 @@ async def list_t15_impressions(npub: str, *, exclude_post_id: str | None = None)
             """
             SELECT impressions FROM post_metrics_snapshot
             WHERE npub = $1 AND cadence_key = '15m' AND impressions IS NOT NULL
+              AND COALESCE(NULLIF(channel, ''), 'x') = 'x'
               AND post_id <> $2::uuid
             ORDER BY captured_at DESC
             LIMIT 50
@@ -143,6 +183,7 @@ async def list_t15_impressions(npub: str, *, exclude_post_id: str | None = None)
             """
             SELECT impressions FROM post_metrics_snapshot
             WHERE npub = $1 AND cadence_key = '15m' AND impressions IS NOT NULL
+              AND COALESCE(NULLIF(channel, ''), 'x') = 'x'
             ORDER BY captured_at DESC
             LIMIT 50
             """,
@@ -168,13 +209,13 @@ async def schedule_jobs(jobs: list[dict[str, Any]]) -> int:
                 """
                 INSERT INTO metrics_harvest_job
                     (post_id, tweet_id, npub, cadence_key, due_at, sent_at,
-                     link_placement, snippet_ids, voice_id, status)
+                     link_placement, snippet_ids, voice_id, status, channel, native_id)
                 VALUES ($1::uuid, $2, $3, $4, $5::timestamptz, $6::timestamptz,
-                        $7, $8::jsonb, $9, 'pending')
-                ON CONFLICT (post_id, cadence_key) DO NOTHING
+                        $7, $8::jsonb, $9, 'pending', $10, $11)
+                ON CONFLICT (post_id, channel, cadence_key) DO NOTHING
                 """,
                 j["post_id"],
-                j["tweet_id"],
+                j.get("tweet_id"),
                 j["npub"],
                 j["cadence_key"],
                 j["due_at"].isoformat() if hasattr(j["due_at"], "isoformat") else j["due_at"],
@@ -182,6 +223,8 @@ async def schedule_jobs(jobs: list[dict[str, Any]]) -> int:
                 j.get("link_placement"),
                 json.dumps(j.get("snippet_ids") or []),
                 j.get("voice_id"),
+                j.get("channel") or "x",
+                j.get("native_id") or j.get("tweet_id"),
             )
             n += 1
         except Exception:  # noqa: BLE001 — one bad job must not block the rest
@@ -234,7 +277,7 @@ async def claim_due_jobs(now_iso: str, limit: int = 50) -> list[dict[str, Any]]:
               AND attempts < 5
             RETURNING id::text AS job_id, post_id::text AS post_id, tweet_id, npub,
                       cadence_key, due_at, sent_at, link_placement, snippet_ids,
-                      voice_id, attempts, status
+                      voice_id, attempts, status, channel, native_id
             """,
             jid,
         )

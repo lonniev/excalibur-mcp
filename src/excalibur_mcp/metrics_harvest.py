@@ -57,17 +57,20 @@ def tweet_id_from_url(url: str | None) -> str | None:
 def jobs_for_send(
     *,
     post_id: str,
-    tweet_id: str,
+    tweet_id: str | None,
     npub: str,
     sent_at: datetime,
     link_placement: str | None = None,
     snippet_ids: list[str] | None = None,
     voice_id: str | None = None,
+    channel: str = "x",
+    native_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build the seven decaying-cadence harvest jobs for a newly-sent post."""
     if sent_at.tzinfo is None:
         sent_at = sent_at.replace(tzinfo=timezone.utc)
     place = normalize_link_placement(link_placement)
+    native = native_id or tweet_id
     jobs: list[dict[str, Any]] = []
     for key, offset_s in HARVEST_CADENCE:
         jobs.append(
@@ -81,6 +84,8 @@ def jobs_for_send(
                 "link_placement": place,
                 "snippet_ids": list(snippet_ids or []),
                 "voice_id": voice_id,
+                "channel": channel or "x",
+                "native_id": native,
             }
         )
     return jobs
@@ -223,14 +228,67 @@ async def schedule_after_send(
         return 0
 
 
+async def schedule_nostr_after_send(
+    *,
+    post_id: str,
+    npub: str,
+    event_id: str | None = None,
+    naddr: str | None = None,
+    sent_at: datetime | None = None,
+    doc: Any = None,
+    text: str | None = None,
+    voice_id: str | None = None,
+    link_placement: str | None = None,
+) -> int:
+    """Schedule Nostr harvest jobs after a successful Nostr publication."""
+    native = (event_id or "").strip() or (naddr or "").strip()
+    if not native:
+        logger.warning("schedule_nostr_after_send: no nostr id for post %s", post_id)
+        return 0
+    when = sent_at or datetime.now(timezone.utc)
+    jobs = jobs_for_send(
+        post_id=post_id,
+        tweet_id=None,
+        npub=npub,
+        sent_at=when,
+        link_placement=resolve_link_placement(
+            link_placement=link_placement, doc=doc, text=text
+        ),
+        snippet_ids=_parse_snippet_ids(doc),
+        voice_id=voice_id or npub,
+        channel="nostr",
+        native_id=native,
+    )
+    try:
+        n = await metrics_db.schedule_jobs(jobs)
+        logger.info("metrics: scheduled %d Nostr harvest jobs for post %s id %s", n, post_id, native)
+        return n
+    except Exception:  # noqa: BLE001
+        logger.exception("metrics: failed to schedule Nostr harvest for %s", post_id)
+        return 0
+
+
 async def harvest_one(client: Any, job: dict[str, Any]) -> dict[str, Any]:
-    """Fetch metrics for one claimed job and append a snapshot."""
+    """Fetch X metrics for one claimed job and append a snapshot."""
+    from excalibur_mcp.metrics_providers import XMetricsProvider
+
+    return await _harvest_with_provider(XMetricsProvider(client), job)
+
+
+async def harvest_nostr_one(job: dict[str, Any]) -> dict[str, Any]:
+    """Query relays for one claimed Nostr job and append a snapshot."""
+    from excalibur_mcp.metrics_providers import NostrMetricsProvider
+
+    return await _harvest_with_provider(NostrMetricsProvider(), job)
+
+
+async def _harvest_with_provider(provider: Any, job: dict[str, Any]) -> dict[str, Any]:
+    """Run ``provider.harvest`` and persist the snapshot, or mark the job failed."""
     job_id = job["job_id"]
-    tweet_id = job["tweet_id"]
     cadence = job.get("cadence_key") or ""
     t_offset = CADENCE_OFFSETS.get(cadence, 0)
     try:
-        metrics = await client.get_tweet_metrics(tweet_id)
+        metrics = await provider.harvest(job)
     except Exception as exc:  # noqa: BLE001
         attempts = int(job.get("attempts") or 1)
         dead = attempts >= MAX_HARVEST_ATTEMPTS
@@ -243,7 +301,7 @@ async def harvest_one(client: Any, job: dict[str, Any]) -> dict[str, Any]:
 
     await metrics_db.insert_snapshot(
         post_id=job["post_id"],
-        tweet_id=tweet_id,
+        tweet_id=metrics.get("tweet_id"),
         npub=job["npub"],
         t_offset=t_offset,
         impressions=metrics.get("impressions"),
@@ -261,19 +319,27 @@ async def harvest_one(client: Any, job: dict[str, Any]) -> dict[str, Any]:
         voice_id=job.get("voice_id"),
         cadence_key=cadence,
         raw=metrics.get("raw"),
+        channel=metrics.get("channel") or job.get("channel") or "x",
+        native_id=metrics.get("native_id") or job.get("native_id"),
+        reactions=metrics.get("reactions"),
+        zaps_count=metrics.get("zaps_count"),
+        zaps_sats=metrics.get("zaps_sats"),
     )
     await metrics_db.mark_job_done(job_id)
     return {
         "job_id": job_id,
         "post_id": job["post_id"],
-        "tweet_id": tweet_id,
+        "tweet_id": metrics.get("tweet_id"),
+        "native_id": metrics.get("native_id"),
+        "channel": metrics.get("channel") or job.get("channel") or "x",
         "cadence_key": cadence,
         "outcome": "captured",
         "impressions": metrics.get("impressions"),
+        "zaps_sats": metrics.get("zaps_sats"),
     }
 
 
-async def process_due_harvests(runtime: Any) -> dict[str, Any]:
+async def process_due_harvests(runtime: Any, channel: str | None = None) -> dict[str, Any]:
     """One harvest sweep: claim due jobs, fetch metrics per owner, append snapshots.
 
     Hooked from the scheduler tick. Groups jobs by npub so each patron's OAuth
@@ -286,6 +352,8 @@ async def process_due_harvests(runtime: Any) -> dict[str, Any]:
         logger.exception("metrics: claim_due_jobs failed")
         return {"kind": "harvest", "captured": [], "failed": [], "processed": 0}
 
+    if channel in ("x", "nostr"):
+        jobs = [j for j in jobs if (j.get("channel") or "x") == channel]
     if not jobs:
         return {"kind": "harvest", "captured": [], "failed": [], "processed": 0}
 
@@ -299,11 +367,37 @@ async def process_due_harvests(runtime: Any) -> dict[str, Any]:
     # Lazy import — same reason the post phase imports publish_one only when needed.
     from excalibur_mcp.server import _resolve_x_client
 
+    async def _run_job(job: dict[str, Any], runner) -> None:
+        try:
+            out = await runner(job)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("metrics: harvest failed for %s", job.get("job_id"))
+            attempts = int(job.get("attempts") or 1)
+            dead = attempts >= MAX_HARVEST_ATTEMPTS
+            await metrics_db.mark_job_failed(
+                job["job_id"], str(exc) or type(exc).__name__, dead=dead
+            )
+            out = {
+                "job_id": job["job_id"],
+                "outcome": "dead" if dead else "retry",
+                "reason": str(exc) or type(exc).__name__,
+            }
+        if out.get("outcome") == "captured":
+            captured.append(out)
+        else:
+            failed.append(out)
+
     for owner, owner_jobs in by_owner.items():
         if not owner:
             for j in owner_jobs:
                 await metrics_db.mark_job_failed(j["job_id"], "missing_npub", dead=True)
                 failed.append({"job_id": j["job_id"], "outcome": "dead", "reason": "missing_npub"})
+            continue
+        nostr_jobs = [j for j in owner_jobs if (j.get("channel") or "x") == "nostr"]
+        x_jobs = [j for j in owner_jobs if (j.get("channel") or "x") != "nostr"]
+        for j in nostr_jobs:
+            await _run_job(j, harvest_nostr_one)
+        if not x_jobs:
             continue
         client, situation = await _resolve_x_client(owner)
         if client is None:
@@ -312,7 +406,7 @@ async def process_due_harvests(runtime: Any) -> dict[str, Any]:
                 or (situation or {}).get("error")
                 or "oauth_unavailable"
             )
-            for j in owner_jobs:
+            for j in x_jobs:
                 attempts = int(j.get("attempts") or 1)
                 dead = attempts >= MAX_HARVEST_ATTEMPTS
                 await metrics_db.mark_job_failed(j["job_id"], str(reason), dead=dead)
@@ -324,25 +418,8 @@ async def process_due_harvests(runtime: Any) -> dict[str, Any]:
                 })
             continue
         await capture_daily_followers(owner, client)
-        for j in owner_jobs:
-            try:
-                out = await harvest_one(client, j)
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("metrics: harvest_one failed for %s", j.get("job_id"))
-                attempts = int(j.get("attempts") or 1)
-                dead = attempts >= MAX_HARVEST_ATTEMPTS
-                await metrics_db.mark_job_failed(
-                    j["job_id"], str(exc) or type(exc).__name__, dead=dead
-                )
-                out = {
-                    "job_id": j["job_id"],
-                    "outcome": "dead" if dead else "retry",
-                    "reason": str(exc) or type(exc).__name__,
-                }
-            if out.get("outcome") == "captured":
-                captured.append(out)
-            else:
-                failed.append(out)
+        for j in x_jobs:
+            await _run_job(j, lambda job, c=client: harvest_one(c, job))
 
     summary = {
         "kind": "harvest",
@@ -603,17 +680,35 @@ def _median(values: list[int | float]) -> float | None:
     return float(statistics.median(values))
 
 
+def _reach_of(row: dict[str, Any], channel: str) -> int | None:
+    """The corpus ranking metric: impressions on X, engagement on Nostr."""
+    if channel == "nostr":
+        from excalibur_mcp.metrics_providers import engagement_of
+
+        return engagement_of(row)
+    if row.get("impressions") is None:
+        return None
+    try:
+        return int(row["impressions"])
+    except (TypeError, ValueError):
+        return None
+
+
 async def compute_post_performance(
     npub: str,
     *,
     follower_count: int | None = None,
     following_count: int | None = None,
+    channel: str = "x",
 ) -> dict[str, Any]:
     """Derived scores across a patron's harvested corpus.
 
     ``follower_count`` is retained as a display-only corpus stat (the FE still
     shows it). Breakout ratio no longer uses it — see ``breakout_ratio``.
+    ``channel`` is ``x`` (default, existing callers), ``nostr``, or ``all``.
     """
+    from excalibur_mcp.channels import snapshot_channel
+    from excalibur_mcp.metrics_providers import engagement_of
     try:
         follower_history = await followers_db.list_history(npub, days=FOLLOWER_HISTORY_DAYS)
     except Exception:  # noqa: BLE001
@@ -627,32 +722,52 @@ async def compute_post_performance(
     }
 
     snaps = await metrics_db.list_all_for_npub(npub)
+    wanted = (channel or "x").strip().lower()
+    if wanted in ("x", "nostr"):
+        snaps = [s for s in snaps if snapshot_channel(s) == wanted]
+    score_channel = "nostr" if wanted == "nostr" else "x"
+    if wanted == "all":
+        score_channel = "all"
     if not snaps:
         return {
             "npub": npub,
             **followers_out,
             "posts": [],
             "cohorts": {"link_placement": {}, "time_of_day": {}},
+            "channel": wanted,
             "corpus": {"snapshot_count": 0, "post_count": 0},
         }
 
     by_post: dict[str, list[dict[str, Any]]] = {}
     for s in snaps:
-        by_post.setdefault(str(s["post_id"]), []).append(s)
+        key = str(s["post_id"])
+        if wanted == "all":
+            key = f"{key}:{snapshot_channel(s)}"
+        by_post.setdefault(key, []).append(s)
 
     # Human identity (title / opening words / posted date) lives on posts, not
     # on the metric snapshots. One batch lookup so the FE never has to show a
     # bare hash as the row's visible name.
     from excalibur_mcp.db import posts as posts_db
 
-    identity = await posts_db.summaries_for_ids(npub, list(by_post.keys()))
+    identity = await posts_db.summaries_for_ids(
+        npub, sorted({str(s["post_id"]) for s in snaps}),
+    )
 
-    t15_all = [
-        int(s["impressions"])
-        for s in snaps
-        if s.get("cadence_key") == "15m" and s.get("impressions") is not None
-    ]
-    rolling_med_t15 = _median(t15_all)
+    t15_by_channel: dict[str, list[int]] = {"x": [], "nostr": []}
+    for s in snaps:
+        if s.get("cadence_key") != "15m":
+            continue
+        ch = snapshot_channel(s)
+        reach = _reach_of(s, ch)
+        if reach is not None:
+            t15_by_channel.setdefault(ch, []).append(reach)
+    rolling_med_t15 = _median(
+        t15_by_channel["nostr"] if wanted == "nostr" else t15_by_channel["x"]
+    )
+    rolling_med_t15_by_channel = {
+        ch: _median(vals) for ch, vals in t15_by_channel.items()
+    }
 
     # Final-reach baseline: prefer the t+28d reading when present (the cadence
     # cliff), else the furthest harvested snapshot per post. Same personal-median
@@ -665,22 +780,34 @@ async def compute_post_performance(
         )
         t28 = next((s for s in series_sorted if s.get("cadence_key") == "28d"), None)
         final_snap = t28 if t28 is not None else series_sorted[-1]
-        if final_snap.get("impressions") is not None:
-            try:
-                imp = int(final_snap["impressions"])
-            except (TypeError, ValueError):
-                imp = None
-        else:
-            imp = None
+        ch = snapshot_channel(final_snap) if wanted == "all" else score_channel
+        imp = _reach_of(final_snap, ch)
         final_by_post[post_id] = imp
         if imp is not None:
             final_impressions.append(imp)
 
     # Thin baselines mislead — suppress breakout until enough posts contribute.
-    if len(final_impressions) >= BREAKOUT_MIN_SAMPLE:
+    if wanted == "all":
+        final_by_channel: dict[str, list[int]] = {"x": [], "nostr": []}
+        for key, series in by_post.items():
+            series_sorted = sorted(
+                series, key=lambda r: (r.get("t_offset") or 0, str(r.get("captured_at") or ""))
+            )
+            ch = snapshot_channel(series_sorted[-1])
+            val = final_by_post.get(key)
+            if val is not None:
+                final_by_channel.setdefault(ch, []).append(val)
+        rolling_med_final_by_channel = {
+            ch: (_median(vals) if len(vals) >= BREAKOUT_MIN_SAMPLE else None)
+            for ch, vals in final_by_channel.items()
+        }
+        rolling_med_final = rolling_med_final_by_channel.get("x")
+    elif len(final_impressions) >= BREAKOUT_MIN_SAMPLE:
         rolling_med_final = _median(final_impressions)
+        rolling_med_final_by_channel = {wanted: rolling_med_final}
     else:
         rolling_med_final = None
+        rolling_med_final_by_channel = {wanted: None}
 
     posts_out: list[dict[str, Any]] = []
     for post_id, series in by_post.items():
@@ -688,9 +815,12 @@ async def compute_post_performance(
             series, key=lambda r: (r.get("t_offset") or 0, str(r.get("captured_at") or ""))
         )
         latest = series_sorted[-1]
+        row_channel = snapshot_channel(latest)
         t15 = next((s for s in series_sorted if s.get("cadence_key") == "15m"), None)
-        imp_t15 = int(t15["impressions"]) if t15 and t15.get("impressions") is not None else None
+        ch = row_channel if wanted == "all" else score_channel
+        imp_t15 = _reach_of(t15, ch) if t15 else None
         latest_imp = int(latest["impressions"]) if latest.get("impressions") is not None else None
+        latest_engagement = engagement_of(latest)
         final_imp = final_by_post.get(post_id)
         sparkline = [
             {
@@ -698,11 +828,12 @@ async def compute_post_performance(
                 "cadence_key": s.get("cadence_key"),
                 "impressions": s.get("impressions"),
                 "likes": s.get("likes"),
+                "engagement": engagement_of(s) if row_channel == "nostr" else s.get("impressions"),
                 "captured_at": str(s.get("captured_at") or ""),
             }
             for s in series_sorted
         ]
-        ident = identity.get(post_id) or {}
+        ident = identity.get(str(latest.get("post_id") or post_id)) or {}
         latest_replies = latest.get("replies")
         latest_reposts = latest.get("reposts")
         latest_quotes = latest.get("quotes")
@@ -713,7 +844,9 @@ async def compute_post_performance(
         place = normalize_link_placement(latest.get("link_placement"))
         posts_out.append(
             {
-                "post_id": post_id,
+                "post_id": str(latest.get("post_id") or post_id),
+                "channel": row_channel,
+                "native_id": latest.get("native_id") or latest.get("tweet_id"),
                 "tweet_id": latest.get("tweet_id"),
                 "title": ident.get("title") or "",
                 "excerpt": ident.get("excerpt") or "",
@@ -722,7 +855,13 @@ async def compute_post_performance(
                 "voice_id": latest.get("voice_id"),
                 "snippet_ids": latest.get("snippet_ids") or [],
                 "latest_impressions": latest_imp,
+                "latest_engagement": latest_engagement,
+                "latest_reactions": latest.get("reactions") if latest.get("reactions") is not None else (
+                    latest.get("likes") if row_channel == "nostr" else None
+                ),
                 "latest_likes": latest.get("likes"),
+                "zaps_count": latest.get("zaps_count"),
+                "zaps_sats": latest.get("zaps_sats"),
                 "latest_replies": latest_replies,
                 "latest_reposts": latest_reposts,
                 "quotes": latest_quotes,
@@ -735,14 +874,28 @@ async def compute_post_performance(
                 "bookmark_rate": bookmark_rate(latest_bookmarks, latest_imp),
                 "reply_rate": reply_rate(latest_replies, latest_imp),
                 "quote_to_repost_ratio": quote_to_repost_ratio(latest_quotes, latest_reposts),
-                "escape_velocity": escape_velocity(imp_t15, rolling_med_t15),
-                "breakout_ratio": breakout_ratio(final_imp, rolling_med_final),
+                "escape_velocity": escape_velocity(
+                    imp_t15,
+                    rolling_med_t15_by_channel.get(row_channel) if wanted == "all" else rolling_med_t15,
+                ),
+                "breakout_ratio": breakout_ratio(
+                    final_imp,
+                    rolling_med_final_by_channel.get(row_channel) if wanted == "all" else rolling_med_final,
+                ),
                 "sparkline": sparkline,
             }
         )
 
     # Sort by latest impressions desc so the FE gets a natural ranking.
-    posts_out.sort(key=lambda p: (p.get("latest_impressions") or 0), reverse=True)
+    if wanted == "nostr":
+        posts_out.sort(key=lambda p: (p.get("latest_engagement") or 0), reverse=True)
+    elif wanted == "all":
+        posts_out.sort(
+            key=lambda p: (p.get("latest_engagement") or p.get("latest_impressions") or 0),
+            reverse=True,
+        )
+    else:
+        posts_out.sort(key=lambda p: (p.get("latest_impressions") or 0), reverse=True)
 
     # Cohort on the *latest* snapshot per post (one row per post, not every tick).
     latest_rows = []
@@ -779,12 +932,23 @@ async def compute_post_performance(
         tod_rows.append(
             {
                 "last_sent_at": p.get("last_sent_at"),
-                "impressions": p.get("latest_impressions"),
+                "impressions": (
+                    p.get("latest_engagement") if p.get("channel") == "nostr"
+                    else p.get("latest_impressions")
+                ),
             }
         )
 
+    if wanted in ("nostr", "all"):
+        zap_sats_total = sum(int(p.get("zaps_sats") or 0) for p in posts_out if p.get("channel") == "nostr")
+        zap_count_total = sum(int(p.get("zaps_count") or 0) for p in posts_out if p.get("channel") == "nostr")
+    else:
+        zap_sats_total = None
+        zap_count_total = None
+
     return {
         "npub": npub,
+        "channel": wanted,
         **followers_out,
         "posts": posts_out,
         "cohorts": {
@@ -800,8 +964,13 @@ async def compute_post_performance(
             "rolling_median_final": rolling_med_final,
             "breakout_sample_size": len(final_impressions),
             "breakout_min_sample": BREAKOUT_MIN_SAMPLE,
-            "views_per_follower": views_per_follower(rolling_med_final, follower_count),
-            "engagement_rate": engagement_rate(latest_rows),
+            "views_per_follower": None if wanted == "nostr" else views_per_follower(rolling_med_final, follower_count),
+            "engagement_rate": None if wanted == "nostr" else engagement_rate(
+                [r for r in latest_rows if snapshot_channel(r) == "x"]
+            ),
+            "median_engagement": rolling_med_final if wanted == "nostr" else None,
+            "zaps_count": zap_count_total,
+            "zaps_sats": zap_sats_total,
         },
     }
 

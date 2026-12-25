@@ -1203,7 +1203,12 @@ export interface MetricsSnapshot {
   link_placement?: string | null;
   snippet_ids?: string[];
   voice_id?: string | null;
-  tweet_id?: string;
+  tweet_id?: string | null;
+  channel?: string | null;
+  native_id?: string | null;
+  reactions?: number | null;
+  zaps_count?: number | null;
+  zaps_sats?: number | null;
 }
 
 export interface GetPostMetricsResult {
@@ -1221,12 +1226,19 @@ export interface PerformanceSparkPoint {
   cadence_key?: string;
   impressions?: number | null;
   likes?: number | null;
+  engagement?: number | null;
   captured_at?: string;
 }
 
 export interface PerformancePost {
   post_id: string;
-  tweet_id?: string;
+  channel?: string | null;
+  native_id?: string | null;
+  tweet_id?: string | null;
+  latest_engagement?: number | null;
+  latest_reactions?: number | null;
+  zaps_count?: number | null;
+  zaps_sats?: number | null;
   /** Operator-authored title when set. */
   title?: string | null;
   /** Opening words of the posted text (fallback identity). */
@@ -1283,6 +1295,7 @@ export interface FollowerGrowth {
 export interface PostPerformanceResult {
   success?: boolean;
   npub?: string;
+  channel?: string | null;
   follower_count?: number | null;
   following_count?: number | null;
   /** Daily follower readings, oldest first (≈90 days). */
@@ -1311,6 +1324,9 @@ export interface PostPerformanceResult {
     views_per_follower?: number | null;
     /** Likes + replies + reposts + quotes ÷ impressions, pooled over posts. */
     engagement_rate?: number | null;
+    median_engagement?: number | null;
+    zaps_count?: number | null;
+    zaps_sats?: number | null;
   };
   error?: string;
 }
@@ -1319,14 +1335,14 @@ export async function getPostMetrics(postId: string): Promise<GetPostMetricsResu
   return callTool<GetPostMetricsResult>("get_post_metrics", { post_id: postId });
 }
 
-export async function getPostPerformance(): Promise<PostPerformanceResult> {
-  return callTool<PostPerformanceResult>("post_performance", {});
+export async function getPostPerformance(channel = "nostr"): Promise<PostPerformanceResult> {
+  return callTool<PostPerformanceResult>("post_performance", { channel });
 }
 
-export async function getPostPerformanceInfographic(): Promise<{
+export async function getPostPerformanceInfographic(channel = "nostr"): Promise<{
   success?: boolean;
   svg?: string;
   error?: string;
 }> {
-  return callTool("post_performance_infographic", {});
+  return callTool("post_performance_infographic", { channel });
 }

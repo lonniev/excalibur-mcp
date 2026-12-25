@@ -24,7 +24,12 @@ export type PerfSortKey =
   | "profile"
   | "bookmarks"
   | "reply_rate"
-  | "quote_to_repost";
+  | "quote_to_repost"
+  | "engagement"
+  | "reactions"
+  | "replies"
+  | "reposts"
+  | "zaps";
 
 export type PerfSortDir = "asc" | "desc";
 
@@ -42,6 +47,11 @@ export const PERF_SORT_KEYS: readonly PerfSortKey[] = [
   "bookmarks",
   "reply_rate",
   "quote_to_repost",
+  "engagement",
+  "reactions",
+  "replies",
+  "reposts",
+  "zaps",
 ];
 
 /** Catalog keys for each column's `short` and `full` words. */
@@ -55,6 +65,11 @@ const PERF_SORT_WORDS: Record<PerfSortKey, { short: MessageKey; full: MessageKey
   bookmarks: { short: "lib.performanceTable.bookmarksShort", full: "lib.performanceTable.bookmarksFull" },
   reply_rate: { short: "lib.performanceTable.replyShort", full: "lib.performanceTable.replyFull" },
   quote_to_repost: { short: "lib.performanceTable.quoteShort", full: "lib.performanceTable.quoteFull" },
+  engagement: { short: "lib.performanceTable.engagementShort", full: "lib.performanceTable.engagementFull" },
+  reactions: { short: "lib.performanceTable.reactionsShort", full: "lib.performanceTable.reactionsFull" },
+  replies: { short: "lib.performanceTable.repliesShort", full: "lib.performanceTable.repliesFull" },
+  reposts: { short: "lib.performanceTable.repostsShort", full: "lib.performanceTable.repostsFull" },
+  zaps: { short: "lib.performanceTable.zapsShort", full: "lib.performanceTable.zapsFull" },
 };
 
 /**
@@ -151,6 +166,16 @@ export function sortValue(p: PerformancePost, key: PerfSortKey): number {
       return p.reply_rate ?? Number.NEGATIVE_INFINITY;
     case "quote_to_repost":
       return p.quote_to_repost_ratio ?? Number.NEGATIVE_INFINITY;
+    case "engagement":
+      return p.latest_engagement ?? Number.NEGATIVE_INFINITY;
+    case "reactions":
+      return p.latest_reactions ?? p.latest_likes ?? Number.NEGATIVE_INFINITY;
+    case "replies":
+      return p.latest_replies ?? Number.NEGATIVE_INFINITY;
+    case "reposts":
+      return p.latest_reposts ?? Number.NEGATIVE_INFINITY;
+    case "zaps":
+      return p.zaps_sats ?? p.zaps_count ?? Number.NEGATIVE_INFINITY;
   }
 }
 
@@ -166,7 +191,7 @@ export function sortPerformancePosts(
     const av = sortValue(a, sortCol);
     const bv = sortValue(b, sortCol);
     if (av === bv) {
-      return (b.latest_impressions ?? 0) - (a.latest_impressions ?? 0);
+      return (b.latest_engagement ?? b.latest_impressions ?? 0) - (a.latest_engagement ?? a.latest_impressions ?? 0);
     }
     return av < bv ? -1 * mul : 1 * mul;
   });

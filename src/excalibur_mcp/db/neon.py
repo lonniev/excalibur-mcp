@@ -276,7 +276,7 @@ async def _ensure_domain_schema(vault: Any) -> None:
         f"CREATE TABLE IF NOT EXISTS {t('post_metrics_snapshot')} ("
         "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
         "post_id UUID NOT NULL, "
-        "tweet_id TEXT NOT NULL, "
+        "tweet_id TEXT, "
         "npub TEXT NOT NULL, "
         "captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
         "t_offset INT NOT NULL DEFAULT 0, "  # seconds since send
@@ -292,7 +292,12 @@ async def _ensure_domain_schema(vault: Any) -> None:
         "snippet_ids JSONB NOT NULL DEFAULT '[]', "
         "voice_id TEXT, "
         "cadence_key TEXT, "                # 15m | 1h | … | 28d
-        "raw JSONB)",
+        "raw JSONB, "
+        "channel TEXT NOT NULL DEFAULT 'x', "
+        "native_id TEXT, "
+        "reactions INT, "
+        "zaps_count INT, "
+        "zaps_sats BIGINT)",
 
         f"CREATE INDEX IF NOT EXISTS post_metrics_owner_post_idx "
         f"ON {t('post_metrics_snapshot')} (npub, post_id, captured_at)",
@@ -309,7 +314,7 @@ async def _ensure_domain_schema(vault: Any) -> None:
         f"CREATE TABLE IF NOT EXISTS {t('metrics_harvest_job')} ("
         "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
         "post_id UUID NOT NULL, "
-        "tweet_id TEXT NOT NULL, "
+        "tweet_id TEXT, "
         "npub TEXT NOT NULL, "
         "cadence_key TEXT NOT NULL, "
         "due_at TIMESTAMPTZ NOT NULL, "
@@ -322,11 +327,36 @@ async def _ensure_domain_schema(vault: Any) -> None:
         "last_attempt_at TIMESTAMPTZ, "
         "last_error TEXT, "
         "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
-        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
+        "channel TEXT NOT NULL DEFAULT 'x', "
+        "native_id TEXT)",
 
-        # One job per (post, cadence) — rescheduling the same send is a no-op.
-        f"CREATE UNIQUE INDEX IF NOT EXISTS metrics_harvest_post_cadence_uniq "
-        f"ON {t('metrics_harvest_job')} (post_id, cadence_key)",
+        # Existing operator schemas were created with tweet_id NOT NULL and a
+        # (post, cadence) unique key. Widen in place; historical X rows stay.
+        f"ALTER TABLE {t('post_metrics_snapshot')} ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'x'",
+        f"ALTER TABLE {t('post_metrics_snapshot')} ADD COLUMN IF NOT EXISTS native_id TEXT",
+        f"ALTER TABLE {t('post_metrics_snapshot')} ADD COLUMN IF NOT EXISTS reactions INT",
+        f"ALTER TABLE {t('post_metrics_snapshot')} ADD COLUMN IF NOT EXISTS zaps_count INT",
+        f"ALTER TABLE {t('post_metrics_snapshot')} ADD COLUMN IF NOT EXISTS zaps_sats BIGINT",
+        f"ALTER TABLE {t('post_metrics_snapshot')} ALTER COLUMN tweet_id DROP NOT NULL",
+        f"UPDATE {t('post_metrics_snapshot')} SET native_id = tweet_id "
+        "WHERE native_id IS NULL AND tweet_id IS NOT NULL",
+        f"ALTER TABLE {t('metrics_harvest_job')} ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'x'",
+        f"ALTER TABLE {t('metrics_harvest_job')} ADD COLUMN IF NOT EXISTS native_id TEXT",
+        f"ALTER TABLE {t('metrics_harvest_job')} ALTER COLUMN tweet_id DROP NOT NULL",
+        f"UPDATE {t('metrics_harvest_job')} SET native_id = tweet_id "
+        "WHERE native_id IS NULL AND tweet_id IS NOT NULL",
+
+        # One job per (post, channel, cadence) so a dual-channel send harvests
+        # X and Nostr independently. Drop the old (post, cadence) key first.
+        (
+            f"DROP INDEX IF EXISTS {t('metrics_harvest_job').rsplit('.', 1)[0]}."
+            "metrics_harvest_post_cadence_uniq"
+            if "." in t("metrics_harvest_job")
+            else "DROP INDEX IF EXISTS metrics_harvest_post_cadence_uniq"
+        ),
+        f"CREATE UNIQUE INDEX IF NOT EXISTS metrics_harvest_post_channel_cadence_uniq "
+        f"ON {t('metrics_harvest_job')} (post_id, channel, cadence_key)",
 
         f"CREATE INDEX IF NOT EXISTS metrics_harvest_due_idx "
         f"ON {t('metrics_harvest_job')} (due_at) "

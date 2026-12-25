@@ -414,6 +414,37 @@ def _published_at(row: dict[str, Any], recurring: bool) -> int | None:
     return int(first.timestamp()) if first else None
 
 
+async def _schedule_nostr_harvest(
+    *,
+    post_id: str,
+    npub: str,
+    result: dict[str, Any],
+    doc: Any,
+    text: str | None,
+) -> None:
+    """Best-effort Nostr harvest jobs after a relay accepted the post."""
+    if not result.get("success"):
+        return
+    event_id = result.get("event_id")
+    naddr = result.get("naddr")
+    if not event_id and not naddr:
+        return
+    try:
+        from excalibur_mcp.metrics_harvest import schedule_nostr_after_send
+
+        await schedule_nostr_after_send(
+            post_id=post_id,
+            npub=npub,
+            event_id=str(event_id) if event_id else None,
+            naddr=str(naddr) if naddr else None,
+            doc=doc,
+            text=text,
+            voice_id=npub,
+        )
+    except Exception:  # noqa: BLE001 — never fail a publication over harvest setup
+        logger.exception("publisher: Nostr metrics schedule failed for %s", post_id)
+
+
 async def _record_nostr(target_id: str, result: dict[str, Any]) -> None:
     """Stamp the Nostr pointers on the row that records this send. Best-effort:
     the send is already durable, and a lost stamp is only lost reach display."""
@@ -643,6 +674,10 @@ async def _nostr_alongside_x(
         published_at=_published_at(row, recurring=occurrence_id is not None),
     )
     await _record_nostr(occurrence_id or post_id, result)
+    await _schedule_nostr_harvest(
+        post_id=occurrence_id or post_id, npub=owner, result=result,
+        doc=None, text=body,
+    )
     return _nostr_summary(result)
 
 
@@ -711,6 +746,10 @@ async def _publish_nostr_only(
             "reason": "claim_reassigned_mid_publish", "nostr_post": _nostr_summary(result),
         })
     await _record_nostr(occurrence_id or post_id, result)
+    await _schedule_nostr_harvest(
+        post_id=occurrence_id or post_id, npub=owner, result=result,
+        doc=occurrence_doc, text=text,
+    )
     notes = await _companion_result(runtime, owner, note_messages, skipped_notes)
     return await _record({
         "post_id": post_id, "owner": owner, "outcome": "posted",
