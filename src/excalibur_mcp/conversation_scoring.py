@@ -203,3 +203,206 @@ def score_tweet(
 
     score = int(round(positive * factor + negative))
     return max(0, min(100, score)), signals
+
+
+# ---------------------------------------------------------------------------
+# Nostr-native scoring — X weights and score_tweet stay untouched
+# ---------------------------------------------------------------------------
+
+NOSTR_DEFAULT_WEIGHTS: dict[str, int] = {
+    "need": 35,
+    "topic": 20,
+    "replies": 15,
+    "zaps": 10,
+    "trust": 15,
+    "spam": -30,
+    "reply": -15,
+    "bot": -25,
+    "replies_min": 2,
+    "zaps_min": 1,
+    "decay_hours": 72,
+}
+
+_NOSTR_WEIGHT_BOUNDS: dict[str, tuple[int, int]] = {
+    "need": (-100, 100),
+    "topic": (-100, 100),
+    "replies": (-100, 100),
+    "zaps": (-100, 100),
+    "trust": (-100, 100),
+    "spam": (-100, 100),
+    "reply": (-100, 100),
+    "bot": (-100, 100),
+    "replies_min": (0, 1000),
+    "zaps_min": (0, 1000),
+    "decay_hours": (1, 168),
+}
+
+_HASHTAG_RE = re.compile(r"#([A-Za-z0-9_]{2,64})")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_]{3,}")
+
+
+def validate_nostr_weights(weights: Any) -> dict[str, int]:
+    """Accept only Nostr scoring keys. X keys stay on ``validate_weights``."""
+    if weights is None:
+        return {}
+    if not isinstance(weights, dict):
+        raise ValueError("weights must be an object")
+    out: dict[str, int] = {}
+    for key, value in weights.items():
+        if key not in _NOSTR_WEIGHT_BOUNDS:
+            raise ValueError(f"unknown weight '{key}'")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"weight '{key}' must be an integer")
+        lo, hi = _NOSTR_WEIGHT_BOUNDS[key]
+        if not lo <= value <= hi:
+            raise ValueError(f"weight '{key}' must be between {lo} and {hi}")
+        out[key] = value
+    return out
+
+
+def effective_nostr_weights(*layers: dict[str, int] | None) -> dict[str, int]:
+    merged = dict(NOSTR_DEFAULT_WEIGHTS)
+    for layer in layers:
+        if layer:
+            merged.update(layer)
+    return merged
+
+
+def query_tokens(query: str) -> list[str]:
+    """Hashtags and words of 3+ characters from a Nostr lead query."""
+    text = (query or "").strip()
+    tags = [m.group(1).lower() for m in _HASHTAG_RE.finditer(text)]
+    words = [m.group(0).lower() for m in _TOKEN_RE.finditer(_HASHTAG_RE.sub(" ", text))]
+    out: list[str] = []
+    for tok in [*tags, *words]:
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def query_hashtags(query: str) -> list[str]:
+    return [m.group(1).lower() for m in _HASHTAG_RE.finditer(query or "")]
+
+
+def note_matches_query(text: str, tags: list[str], query: str) -> bool:
+    """True when the note carries a query hashtag or every query token."""
+    tokens = query_tokens(query)
+    if not tokens:
+        return True
+    hay = (text or "").lower()
+    tagset = {t.lower() for t in tags}
+    wanted_tags = query_hashtags(query)
+    if wanted_tags and any(t in tagset or f"#{t}" in hay for t in wanted_tags):
+        return True
+    words = [t for t in tokens if t not in wanted_tags]
+    if not words:
+        return bool(wanted_tags)
+    return all(w in hay or w in tagset for w in words)
+
+
+def _note_tags(event: dict[str, Any], name: str) -> list[str]:
+    out: list[str] = []
+    for tag in event.get("tags") or []:
+        if isinstance(tag, list) and tag and tag[0] == name and len(tag) >= 2:
+            val = str(tag[1] or "").strip()
+            if val:
+                out.append(val)
+    return out
+
+
+def nostr_thread_ids(event: dict[str, Any]) -> tuple[str, str | None, bool]:
+    """``(event_id, root_id or None, is_reply)`` from NIP-10 ``e`` tags."""
+    eid = str(event.get("id") or "")
+    root: str | None = None
+    reply: str | None = None
+    unmarked: list[str] = []
+    for tag in event.get("tags") or []:
+        if not (isinstance(tag, list) and tag and tag[0] == "e" and len(tag) >= 2):
+            continue
+        ref = str(tag[1] or "").strip().lower()
+        if len(ref) != 64:
+            continue
+        marker = str(tag[3]).lower() if len(tag) >= 4 else ""
+        if marker == "root":
+            root = ref
+        elif marker == "reply":
+            reply = ref
+        else:
+            unmarked.append(ref)
+    if root is None and unmarked:
+        root = unmarked[0]
+        if len(unmarked) > 1:
+            reply = unmarked[-1]
+    is_reply = bool(root or reply)
+    thread = root or eid
+    return eid, thread, is_reply
+
+
+def score_nostr_note(
+    event: dict[str, Any],
+    profile: dict[str, Any] | None,
+    *,
+    query: str = "",
+    reply_count: int = 0,
+    zap_count: int = 0,
+    weights: dict[str, int] | None = None,
+    now: datetime | None = None,
+) -> tuple[int, list[str]]:
+    """Score one Nostr note 0–100 from native signals."""
+    w = effective_nostr_weights(weights)
+    text = str(event.get("content") or "")
+    tags = [t.lower() for t in _note_tags(event, "t")]
+    profile = profile or {}
+    signals: list[str] = []
+    positive = 0
+    negative = 0
+
+    if _NEED_RE.search(text):
+        positive += w["need"]
+        signals.append("need")
+    if query and note_matches_query(text, tags, query):
+        positive += w["topic"]
+        signals.append("topic")
+    if reply_count >= w["replies_min"]:
+        positive += w["replies"]
+        signals.append("thread")
+    if zap_count >= w["zaps_min"]:
+        positive += w["zaps"]
+        signals.append("zaps")
+
+    nip05 = str(profile.get("nip05") or "").strip()
+    lud16 = str(profile.get("lud16") or "").strip()
+    name = str(profile.get("display_name") or profile.get("name") or "").strip()
+    about = str(profile.get("about") or "").strip()
+    picture = str(profile.get("picture") or "").strip()
+    trust_bits = sum(bool(x) for x in (nip05, lud16, name, about, picture))
+    if nip05 or lud16 or trust_bits >= 3:
+        positive += w["trust"]
+        signals.append("trust")
+
+    if _SPAM_RE.search(text) or is_bold_unicode(text):
+        negative += w["spam"]
+        signals.append("spam")
+    _eid, _thread, is_reply = nostr_thread_ids(event)
+    if is_reply:
+        negative += w["reply"]
+        signals.append("reply")
+    if profile.get("bot") is True:
+        negative += w["bot"]
+        signals.append("bot")
+
+    created = event.get("created_at")
+    factor = 1.0
+    try:
+        ts = int(created) if created is not None else None
+    except (TypeError, ValueError):
+        ts = None
+    if ts is not None:
+        current = now or datetime.now(timezone.utc)
+        age_h = max(0.0, (current.timestamp() - ts) / 3600.0)
+        factor = max(0.0, 1.0 - age_h / float(w["decay_hours"]))
+        if factor < 1.0:
+            signals.append("aged")
+
+    score = int(round(positive * factor + negative))
+    return max(0, min(100, score)), signals

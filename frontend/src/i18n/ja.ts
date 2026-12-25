@@ -465,6 +465,8 @@ const words: Translation = {
   // ── Leads page (src/components/ConversationsPage.tsx) ──
   "ui.conversationsPage.title": "リード",
   "ui.conversationsPage.connectX": "X を連携 →",
+  "ui.conversationsPage.provisionAgentCta": "Nostrエージェントを用意 →",
+  "ui.conversationsPage.provisionAgent": "Nostrのリードを検索する前に、Nostrエージェントを用意してください。",
   "ui.conversationsPage.dateFound": "発見日",
   "ui.conversationsPage.datePosted": "投稿日",
   "ui.conversationsPage.status.new": "新規",
@@ -482,7 +484,9 @@ const words: Translation = {
   "ui.conversationsPage.queryFallback": "クエリ",
   "ui.conversationsPage.runLabel": "「{{label}}」",
   "ui.conversationsPage.adhocPlaceholder": "一度きりの検索。例：(\"MCP server\" OR \"MCP tool\") (monetize OR billing)",
+  "ui.conversationsPage.adhocPlaceholderNostr": "単発のNostr検索 例: #bitcoin lightning invoice",
   "ui.conversationsPage.adhocTitle": "クエリを保存せずに X の過去 7 日間を検索します",
+  "ui.conversationsPage.adhocTitleNostr": "クエリを保存せず公開Nostrノートを検索",
   "ui.conversationsPage.run": "実行",
   "ui.conversationsPage.allLeads": "すべてのリード",
   "ui.conversationsPage.searchPlaceholder": "本文または @ハンドルを検索（正規表現）…",
@@ -508,6 +512,7 @@ const words: Translation = {
   "ui.conversationsPage.from": "発見元：<sources/>",
   "ui.conversationsPage.replied": "{{when}} に返信",
   "ui.conversationsPage.openOnX": "X で開く",
+  "ui.conversationsPage.openOnNostr": "Nostrで開く",
 
   // ── Saved queries (src/components/ConversationQueriesPanel.tsx) ──
   "ui.conversationQueriesPanel.title": "保存したクエリ",
@@ -523,6 +528,7 @@ const words: Translation = {
 
   // ── Reply box (src/components/ConversationReplyEditor.tsx) ──
   "ui.conversationReplyEditor.connectFirst": "返信する前に X アカウントを連携してください。",
+  "ui.conversationReplyEditor.provisionAgent": "Nostrリードに返信する前に、Nostrエージェントを用意してください。",
   "ui.conversationReplyEditor.failed": "返信を投稿できませんでした。",
   "ui.conversationReplyEditor.handedOff": "X の API で返信できるのは、作成者があなたをメンションしている場合だけです。そのため、あなたの文面は X の投稿画面で待っています。そこで「ポストする」を押してから、ここで確認してください。",
   "ui.conversationReplyEditor.openAgain": "X をもう一度開く",
@@ -532,12 +538,14 @@ const words: Translation = {
   "ui.conversationReplyEditor.replyingTo": "<handle/> への返信",
   "ui.conversationReplyEditor.placeholder": "あなた自身の言葉で返信を",
   "ui.conversationReplyEditor.postTitle": "あなたのアカウントで X に返信を投稿します（⌘↵）",
+  "ui.conversationReplyEditor.postTitleNostr": "Nostrエージェントとして返信を公開 (⌘↵)",
   "ui.conversationReplyEditor.post": "投稿",
 
   // ── Saved query editor (src/components/ConversationQueryEditor.tsx) ──
   "ui.conversationQueryEditor.failed": "クエリを保存できませんでした。",
   "ui.conversationQueryEditor.name": "名前",
   "ui.conversationQueryEditor.queryPlaceholder": "X の検索条件。あなた自身の言葉で。例：(\"sound money\" OR mises) (recommend OR \"what should I read\")",
+  "ui.conversationQueryEditor.queryPlaceholderNostr": "Nostrのキーワードやハッシュタグ 例: #lightning invoice OR wallet",
   // The X search operators stay as written.
   "ui.conversationQueryEditor.safeTitle": "-is:retweet lang:en を追加",
   "ui.conversationQueryEditor.safe": "安全な既定値",
@@ -580,6 +588,10 @@ const words: Translation = {
   "lib.conversationsPresentation.signal.spam": "宣伝っぽい",
   "lib.conversationsPresentation.signal.reply": "それ自体がリプライ",
   "lib.conversationsPresentation.signal.aged": "古い · スコア減衰",
+  "lib.conversationsPresentation.signal.topic": "クエリに一致",
+  "lib.conversationsPresentation.signal.zaps": "ザップあり",
+  "lib.conversationsPresentation.signal.trust": "連絡しやすいプロフィール",
+  "lib.conversationsPresentation.signal.bot": "ボットアカウント",
   "lib.conversationsPresentation.weight.need": "質問している",
   "lib.conversationsPresentation.weight.needHint": "どうすれば、誰か知ってる、探しています…",
   "lib.conversationsPresentation.weight.replies": "活発なスレッド",

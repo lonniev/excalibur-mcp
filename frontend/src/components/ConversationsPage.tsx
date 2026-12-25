@@ -31,9 +31,11 @@ import {
 import { QUOTES } from "../lib/quotes";
 import { quoteStyles } from "../lib/quoteStyles";
 import {
-  ALL_LEADS, compactCount, MAX_CLAUSE, normalizePgTimestamp, runSummary, scoreTone, signalTitle,
-  sourceNames, STATUSES, viewStatuses, type LeadsView,
+  ALL_LEADS, compactCount, leadChannel, listChannelOf, MAX_CLAUSE, normalizePgTimestamp, runSummary, scoreTone, signalTitle,
+  searchChannelOf, sourceNames, STATUSES, viewStatuses, type LeadsView,
 } from "../lib/conversationsPresentation";
+import { shortenKey, type ChannelId } from "../lib/channels";
+import ChannelFilter from "./ChannelFilter";
 import ConversationQueriesPanel from "./ConversationQueriesPanel";
 import ConversationQueryEditor, { emptyQuery } from "./ConversationQueryEditor";
 import ConversationReplyEditor from "./ConversationReplyEditor";
@@ -87,6 +89,9 @@ export default function ConversationsPage() {
   const [runningId, setRunningId] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<string | null>(null);
   const [needsXConnect, setNeedsXConnect] = useState(false);
+  const [needsNostrAgent, setNeedsNostrAgent] = useState(false);
+  const [searchSel, setSearchSel] = useState<Set<ChannelId>>(() => new Set<ChannelId>(["nostr"]));
+  const [listSel, setListSel] = useState<Set<ChannelId>>(() => new Set());
   const [editing, setEditing] = useState<ConversationQueryRow | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [replying, setReplying] = useState<string | null>(null);
@@ -113,6 +118,7 @@ export default function ConversationsPage() {
         markRunId: view.kind === "query" ? view.runId : undefined,
         statuses, sortCol, sortDir, page, pageSize: PAGE_SIZE, search,
         dateFrom: bounds.dateFrom, dateTo: bounds.dateTo, dateField,
+        channel: listChannelOf(listSel),
       });
       if (r.error) setError(r.error);
       setRows(r.conversations ?? []);
@@ -122,7 +128,7 @@ export default function ConversationsPage() {
     } finally {
       setLoading(false);
     }
-  }, [view, statuses, sortCol, sortDir, page, search, dateFrom, dateTo, dateField, timeZone]);
+  }, [view, statuses, sortCol, sortDir, page, search, dateFrom, dateTo, dateField, timeZone, listSel]);
 
   useEffect(() => { refreshQueries(); }, [refreshQueries]);
   useEffect(() => { refresh(); }, [refresh]);
@@ -151,6 +157,9 @@ export default function ConversationsPage() {
       if (r.error_code && OAUTH_NEEDED_CODES.has(r.error_code)) {
         setNeedsXConnect(true);
         setError(t("ui.conversationsPage.connectFirst"));
+      } else if (r.error_code === "nostr_agent_missing") {
+        setNeedsNostrAgent(true);
+        setError(t("ui.conversationsPage.provisionAgent"));
       } else {
         setError(r.message || r.error || t("ui.conversationsPage.searchFailed"));
       }
@@ -165,7 +174,7 @@ export default function ConversationsPage() {
     setError(null);
     setLastRun(null);
     try {
-      const r = await findConversations({ queryId: q.id });
+      const r = await findConversations({ queryId: q.id, channel: q.channel === "x" ? "x" : "nostr" });
       if (handleRunResult(r)) {
         show({ kind: "query", queryId: q.id, runId: r.run_id });
         await refreshQueries();
@@ -184,7 +193,7 @@ export default function ConversationsPage() {
     setError(null);
     setLastRun(null);
     try {
-      const r = await findConversations({ query: q });
+      const r = await findConversations({ query: q, channel: searchChannelOf(searchSel) });
       if (handleRunResult(r) && r.run_id) show({ kind: "run", runId: r.run_id, label: q });
     } catch (e) {
       setError((e as Error).message);
@@ -238,12 +247,20 @@ export default function ConversationsPage() {
     <div className="mx-auto w-[90%] max-w-[1600px] px-4 py-6">
       <div className="flex items-center mb-4">
         <h1 className="text-lg font-semibold">{t("ui.conversationsPage.title")}</h1>
-        {needsXConnect && (
+        {needsXConnect && searchChannelOf(searchSel) === "x" && (
           <button
             onClick={() => nav("/profile")}
             className="ml-auto rounded-sm bg-amber-400 px-2.5 py-1 text-xs font-medium text-zinc-950 hover:bg-amber-300"
           >
             {t("ui.conversationsPage.connectX")}
+          </button>
+        )}
+        {needsNostrAgent && searchChannelOf(searchSel) === "nostr" && (
+          <button
+            onClick={() => nav("/channels")}
+            className="ml-auto rounded-sm bg-violet-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-violet-400"
+          >
+            {t("ui.conversationsPage.provisionAgentCta")}
           </button>
         )}
       </div>
@@ -277,25 +294,47 @@ export default function ConversationsPage() {
         onNew={() => setEditing(emptyQuery())}
       />
 
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <ChannelFilter
+          selected={searchSel}
+          onToggle={(id) => setSearchSel(new Set<ChannelId>([id]))}
+          disabled={runningId !== null}
+        />
+      </div>
+
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <input
           value={adhoc}
           onChange={(e) => setAdhoc(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !running && adhoc.trim()) runAdhoc(); }}
-          placeholder={t("ui.conversationsPage.adhocPlaceholder")}
-          maxLength={MAX_CLAUSE}
+          placeholder={searchChannelOf(searchSel) === "x" ? t("ui.conversationsPage.adhocPlaceholder") : t("ui.conversationsPage.adhocPlaceholderNostr")}
+          maxLength={searchChannelOf(searchSel) === "x" ? MAX_CLAUSE : 500}
           className="min-w-72 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
         />
         <button
           onClick={runAdhoc}
           disabled={running || !adhoc.trim()}
           className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500 disabled:opacity-40"
-          title={t("ui.conversationsPage.adhocTitle")}
+          title={searchChannelOf(searchSel) === "x" ? t("ui.conversationsPage.adhocTitle") : t("ui.conversationsPage.adhocTitleNostr")}
         >
           {runningId === "adhoc" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           {t("ui.conversationsPage.run")}
         </button>
         {lastRun && <span className="text-xs text-stone-500 dark:text-zinc-400">{lastRun}</span>}
+      </div>
+
+      <div className="mb-3">
+        <ChannelFilter
+          selected={listSel}
+          onToggle={(id) => {
+            setListSel((cur) => {
+              const next = new Set(cur);
+              if (next.has(id)) next.delete(id); else next.add(id);
+              return next;
+            });
+            setPage(0);
+          }}
+        />
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 mb-3">
@@ -400,6 +439,7 @@ export default function ConversationsPage() {
                     onReplyClose={() => setReplying(null)}
                     onReplied={async () => { setReplying(null); await refresh(); }}
                     onNeedsXConnect={() => setNeedsXConnect(true)}
+                    onNeedsNostrAgent={() => setNeedsNostrAgent(true)}
                   />
                 );
               })}
@@ -413,7 +453,7 @@ export default function ConversationsPage() {
 }
 
 function LeadRow({
-  row: r, expanded, replying, timeZone, sources, onToggle, onMark, onReply, onReplyClose, onReplied, onNeedsXConnect,
+  row: r, expanded, replying, timeZone, sources, onToggle, onMark, onReply, onReplyClose, onReplied, onNeedsXConnect, onNeedsNostrAgent,
 }: {
   row: ConversationRow;
   expanded: boolean;
@@ -426,9 +466,14 @@ function LeadRow({
   onReplyClose: () => void;
   onReplied: () => void;
   onNeedsXConnect: () => void;
+  onNeedsNostrAgent: () => void;
 }) {
   const t = useT();
   const dim = r.status === "dismissed" ? "opacity-50" : "";
+  const nostr = leadChannel(r) === "nostr";
+  const authorLabel = nostr
+    ? (r.author_nip05 || (r.author_npub ? shortenKey(r.author_npub) : r.author_username))
+    : `@${r.author_username}`;
   return (
     <>
       <tr
@@ -463,13 +508,18 @@ function LeadRow({
             onClick={(e) => e.stopPropagation()}
             className="inline-flex items-center gap-1 text-stone-600 hover:text-amber-600 dark:text-zinc-300 dark:hover:text-amber-400"
           >
-            @{r.author_username}
+            {authorLabel}
             <ExternalLink className="h-3 w-3" />
           </a>
-          <div className="mt-0.5 inline-flex items-center gap-1 text-stone-400 dark:text-zinc-500">
-            <Users className="h-3 w-3" />
-            {compactCount(r.author_followers)}
-          </div>
+          {!nostr && (
+            <div className="mt-0.5 inline-flex items-center gap-1 text-stone-400 dark:text-zinc-500">
+              <Users className="h-3 w-3" />
+              {compactCount(r.author_followers)}
+            </div>
+          )}
+          {nostr && r.author_lud16 && (
+            <div className="mt-0.5 text-stone-400 dark:text-zinc-500">{r.author_lud16}</div>
+          )}
         </td>
         <td className="px-3 py-2.5 align-top text-xs text-stone-500 dark:text-zinc-400 tabular-nums">
           {r.reply_count}
@@ -514,7 +564,7 @@ function LeadRow({
               {r.author_location && (
                 <div className="inline-flex items-center gap-1"><MapPin className="h-3 w-3" /> {r.author_location}</div>
               )}
-              <div>♥ {r.like_count} · {r.is_reply ? t("ui.conversationsPage.isReply") : t("ui.conversationsPage.topOfThread")}</div>
+              <div>{nostr ? `⚡ ${r.like_count}` : `♥ ${r.like_count}`} · {r.is_reply ? t("ui.conversationsPage.isReply") : t("ui.conversationsPage.topOfThread")}</div>
               <div>{t("ui.conversationsPage.foundSeen", { found: when(r.found_at, timeZone), seen: when(r.last_seen_at, timeZone) })}</div>
               <div><Tx ns={WORDS} k="ui.conversationsPage.from" components={{ sources: <span className="text-stone-700 dark:text-zinc-300">{sources}</span> }} />{r.status_at && <> · {t(STATUS_WORD[r.status])} {when(r.status_at, timeZone)}</>}</div>
               {r.reply_url && (
@@ -535,7 +585,7 @@ function LeadRow({
                 onClick={(e) => e.stopPropagation()}
                 className="inline-flex items-center gap-1 text-amber-600 hover:underline dark:text-amber-400 sm:col-span-2"
               >
-                {t("ui.conversationsPage.openOnX")} <ExternalLink className="h-3 w-3" />
+                {nostr ? t("ui.conversationsPage.openOnNostr") : t("ui.conversationsPage.openOnX")} <ExternalLink className="h-3 w-3" />
               </a>
             </div>
             {replying && (
@@ -544,6 +594,7 @@ function LeadRow({
                 onClose={onReplyClose}
                 onPosted={onReplied}
                 onNeedsXConnect={onNeedsXConnect}
+                onNeedsNostrAgent={onNeedsNostrAgent}
               />
             )}
           </td>

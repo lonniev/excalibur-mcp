@@ -736,7 +736,7 @@ export interface ConversationRow {
   in_run?: boolean;
   query_text: string;
   conversation_id: string;
-  tweet_id: string;
+  tweet_id: string | null;
   author_id: string;
   author_username: string;
   author_followers: number | null;
@@ -757,6 +757,13 @@ export interface ConversationRow {
   replied_at: string | null;
   url: string;
   reply_url: string | null;
+  channel?: "nostr" | "x";
+  native_id?: string | null;
+  native_thread_id?: string | null;
+  author_npub?: string | null;
+  author_nip05?: string | null;
+  author_lud16?: string | null;
+  reply_native_id?: string | null;
 }
 
 export interface ConversationQueryRow {
@@ -766,10 +773,12 @@ export interface ConversationQueryRow {
   weights: Record<string, number>;
   safe_defaults: boolean;
   since_id: string | null;
+  since_ts?: number | null;
   last_run_at: string | null;
   last_run_posts_read: number | null;
   created_at: string;
   updated_at: string;
+  channel?: "nostr" | "x";
 }
 
 export interface ListConversationsResult {
@@ -824,11 +833,13 @@ export async function findConversations(opts: {
   queryId?: string;
   query?: string;
   maxPosts?: number;
+  channel?: "nostr" | "x";
 }): Promise<FindConversationsResult> {
   const args: Record<string, unknown> = {};
   if (opts.queryId) args.query_id = opts.queryId;
   else args.query = opts.query ?? "";
   if (opts.maxPosts) args.max_posts = opts.maxPosts;
+  if (opts.channel) args.channel = opts.channel;
   return callTool<FindConversationsResult>("find_conversations", args);
 }
 
@@ -847,6 +858,7 @@ export async function listConversations(
     sortDir?: SortDir;
     page?: number;
     pageSize?: number;
+    channel?: "nostr" | "x" | "all";
   } & ListFilterOpts = {},
 ): Promise<ListConversationsResult> {
   const args: Record<string, unknown> = {
@@ -864,6 +876,7 @@ export async function listConversations(
   if (opts.dateFrom) args.date_from = opts.dateFrom;
   if (opts.dateTo) args.date_to = opts.dateTo;
   if (opts.dateField) args.date_field = opts.dateField;
+  if (opts.channel && opts.channel !== "all") args.channel = opts.channel;
   return callTool<ListConversationsResult>("list_conversations", args);
 }
 
@@ -905,6 +918,7 @@ export async function saveConversationQuery(opts: {
   safeDefaults?: boolean;
   /** Scoring overrides only (the server stores what differs from its defaults). */
   weights?: Record<string, number>;
+  channel?: "nostr" | "x";
 }): Promise<ConversationQueriesResult> {
   const args: Record<string, unknown> = {};
   if (opts.id) args.query_id = opts.id;
@@ -912,6 +926,7 @@ export async function saveConversationQuery(opts: {
   if (opts.query !== undefined) args.query = opts.query;
   if (opts.safeDefaults !== undefined) args.safe_defaults = opts.safeDefaults;
   if (opts.weights !== undefined) args.weights = opts.weights;
+  if (opts.channel) args.channel = opts.channel;
   return callTool<ConversationQueriesResult>("save_conversation_query", args);
 }
 

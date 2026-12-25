@@ -15,9 +15,14 @@ export const MAX_CLAUSE = 512 - (2 + 1 + "-is:retweet lang:en".length + 1 + "-fr
 /// X's length for a plain post. Weighted characters (URLs count 23, some
 /// scripts count double) are X's business; the server enforces 280 too.
 export const REPLY_MAX = 280;
+export const NOSTR_REPLY_MAX = 5000;
 
-export function replyCharsLeft(text: string): number {
-  return REPLY_MAX - Array.from(text.trim()).length;
+export function replyCharsLeft(text: string, max = REPLY_MAX): number {
+  return max - Array.from(text.trim()).length;
+}
+
+export function leadChannel(row: { channel?: string | null }): "nostr" | "x" {
+  return row.channel === "nostr" ? "nostr" : "x";
 }
 
 /// X's web composer, prefilled as a reply. The patron presses Post inside X —
@@ -27,6 +32,17 @@ export function replyCharsLeft(text: string): number {
 export function replyIntentUrl(tweetId: string, text: string): string {
   const q = new URLSearchParams({ in_reply_to: tweetId, text });
   return `https://x.com/intent/post?${q.toString()}`;
+}
+
+export function searchChannelOf(selected: ReadonlySet<string>): "nostr" | "x" {
+  if (selected.size === 1 && selected.has("x")) return "x";
+  return "nostr";
+}
+
+export function listChannelOf(selected: ReadonlySet<string>): "nostr" | "x" | "all" {
+  if (selected.size === 1 && selected.has("nostr")) return "nostr";
+  if (selected.size === 1 && selected.has("x")) return "x";
+  return "all";
 }
 
 export const STATUSES: readonly ConversationStatus[] = ["new", "seen", "engaged", "dismissed"];
@@ -70,6 +86,10 @@ const SIGNAL_TITLES: Readonly<Record<string, MessageKey>> = {
   spam: "lib.conversationsPresentation.signal.spam",
   reply: "lib.conversationsPresentation.signal.reply",
   aged: "lib.conversationsPresentation.signal.aged",
+  topic: "lib.conversationsPresentation.signal.topic",
+  zaps: "lib.conversationsPresentation.signal.zaps",
+  trust: "lib.conversationsPresentation.signal.trust",
+  bot: "lib.conversationsPresentation.signal.bot",
 };
 
 /// A signal's title in the language on screen; an unknown signal shows as its id.

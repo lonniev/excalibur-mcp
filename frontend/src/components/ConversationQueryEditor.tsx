@@ -4,6 +4,8 @@ import { saveConversationQuery, type ConversationQueryRow } from "../lib/mcp";
 import {
   DEFAULT_WEIGHTS, MAX_CLAUSE, mergedWeights, weightOverrides, weightsProblem, WEIGHT_FIELDS,
 } from "../lib/conversationsPresentation";
+import { type ChannelId } from "../lib/channels";
+import ChannelFilter from "./ChannelFilter";
 import { useT } from "../i18n";
 
 /// A blank row for "New saved query".
@@ -11,6 +13,7 @@ export function emptyQuery(): ConversationQueryRow {
   return {
     id: "", name: "", query: "", weights: {}, safe_defaults: true,
     since_id: null, last_run_at: null, last_run_posts_read: null, created_at: "", updated_at: "",
+    channel: "nostr",
   };
 }
 
@@ -27,6 +30,10 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
   const [query, setQuery] = useState(row.query);
   const [safe, setSafe] = useState(row.safe_defaults);
   const [weights, setWeights] = useState<Record<string, number>>(() => mergedWeights(row.weights));
+  const [channelSel, setChannelSel] = useState<Set<ChannelId>>(
+    () => new Set<ChannelId>([row.channel === "x" ? "x" : "nostr"]),
+  );
+  const channel: ChannelId = channelSel.has("x") && !channelSel.has("nostr") ? "x" : "nostr";
   const [advanced, setAdvanced] = useState(Object.keys(row.weights ?? {}).length > 0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +49,7 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
       const r = await saveConversationQuery({
         id: row.id || undefined, name: name.trim(), query: query.trim(), safeDefaults: safe,
         weights: weightOverrides(weights),
+        channel,
       });
       if (r.error || r.success === false || !r.query) {
         setError(r.message || r.error || t("ui.conversationQueryEditor.failed"));
@@ -66,20 +74,26 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
           className={`w-48 ${INPUT}`}
           autoFocus={!row.id}
         />
+        <ChannelFilter
+          selected={channelSel}
+          onToggle={(id) => setChannelSel(new Set<ChannelId>([id]))}
+        />
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={t("ui.conversationQueryEditor.queryPlaceholder")}
-          maxLength={MAX_CLAUSE}
+          placeholder={channel === "x" ? t("ui.conversationQueryEditor.queryPlaceholder") : t("ui.conversationQueryEditor.queryPlaceholderNostr")}
+          maxLength={channel === "x" ? MAX_CLAUSE : 500}
           className={`min-w-72 flex-1 ${INPUT}`}
         />
-        <label
-          className="inline-flex items-center gap-1.5 text-xs text-stone-500 dark:text-zinc-400"
-          title={t("ui.conversationQueryEditor.safeTitle")}
-        >
-          <input type="checkbox" checked={safe} onChange={(e) => setSafe(e.target.checked)} />
-          {t("ui.conversationQueryEditor.safe")}
-        </label>
+        {channel === "x" && (
+          <label
+            className="inline-flex items-center gap-1.5 text-xs text-stone-500 dark:text-zinc-400"
+            title={t("ui.conversationQueryEditor.safeTitle")}
+          >
+            <input type="checkbox" checked={safe} onChange={(e) => setSafe(e.target.checked)} />
+            {t("ui.conversationQueryEditor.safe")}
+          </label>
+        )}
         <button
           onClick={save}
           disabled={!canSave}
@@ -98,6 +112,8 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
         </button>
       </div>
 
+      {channel === "x" && (
+      <>
       <button
         onClick={() => setAdvanced((v) => !v)}
         className="mt-2 inline-flex items-center gap-1 text-xs text-stone-500 hover:text-amber-600 dark:text-zinc-400 dark:hover:text-amber-400"
@@ -106,7 +122,7 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
         {t("ui.conversationQueryEditor.scoring")}{tuned > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">{t("ui.conversationQueryEditor.tuned", { n: tuned })}</span>}
       </button>
 
-      {advanced && (
+        {advanced && channel === "x" && (
         <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3">
           {WEIGHT_FIELDS.map((f) => {
             const changed = weights[f.key] !== DEFAULT_WEIGHTS[f.key];
@@ -138,6 +154,8 @@ export default function ConversationQueryEditor({ row, onClose, onSaved, onDelet
             );
           })}
         </div>
+        )}
+      </>
       )}
 
       {(error || problem) && (

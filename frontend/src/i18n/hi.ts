@@ -479,6 +479,8 @@ const words: Translation = {
   // ── Leads page (src/components/ConversationsPage.tsx) ──
   "ui.conversationsPage.title": "लीड",
   "ui.conversationsPage.connectX": "X कनेक्ट करो →",
+  "ui.conversationsPage.provisionAgentCta": "Nostr एजेंट बनाएँ →",
+  "ui.conversationsPage.provisionAgent": "Nostr लीड खोजने से पहले Nostr एजेंट बनाएँ।",
   "ui.conversationsPage.dateFound": "मिली",
   "ui.conversationsPage.datePosted": "पोस्ट हुई",
   "ui.conversationsPage.status.new": "नई",
@@ -498,7 +500,9 @@ const words: Translation = {
   // {{label}} is the search text the patron typed.
   "ui.conversationsPage.runLabel": "“{{label}}”",
   "ui.conversationsPage.adhocPlaceholder": "एक बार की खोज, जैसे (\"MCP server\" OR \"MCP tool\") (monetize OR billing)",
+  "ui.conversationsPage.adhocPlaceholderNostr": "एक बार की Nostr खोज, जैसे #bitcoin lightning invoice",
   "ui.conversationsPage.adhocTitle": "क्वेरी सेव किए बिना X के पिछले 7 दिन खोजो",
+  "ui.conversationsPage.adhocTitleNostr": "क्वेरी सहेजे बिना सार्वजनिक Nostr नोट खोजें",
   "ui.conversationsPage.run": "चलाओ",
   "ui.conversationsPage.allLeads": "सभी लीड",
   "ui.conversationsPage.searchPlaceholder": "टेक्स्ट या @handle खोजो (regex)…",
@@ -527,6 +531,7 @@ const words: Translation = {
   // {{when}} is a date and time.
   "ui.conversationsPage.replied": "रिप्लाई किया {{when}}",
   "ui.conversationsPage.openOnX": "X पर खोलो",
+  "ui.conversationsPage.openOnNostr": "Nostr पर खोलें",
 
   // ── Saved queries (src/components/ConversationQueriesPanel.tsx) ──
   "ui.conversationQueriesPanel.title": "सेव की गई क्वेरी",
@@ -542,6 +547,7 @@ const words: Translation = {
 
   // ── Reply box (src/components/ConversationReplyEditor.tsx) ──
   "ui.conversationReplyEditor.connectFirst": "रिप्लाई करने से पहले अपना X अकाउंट कनेक्ट करो।",
+  "ui.conversationReplyEditor.provisionAgent": "Nostr लीड का जवाब देने से पहले Nostr एजेंट बनाएँ।",
   "ui.conversationReplyEditor.failed": "रिप्लाई पोस्ट नहीं हो सकी।",
   "ui.conversationReplyEditor.handedOff": "X हमें API से सिर्फ़ वहीं रिप्लाई करने देता है जहाँ लेखक ने तुम्हें मेंशन किया हो — इसलिए तुम्हारे शब्द X के कंपोज़र में इंतज़ार कर रहे हैं। वहाँ Post दबाओ, फिर यहाँ पुष्टि करो।",
   "ui.conversationReplyEditor.openAgain": "X फिर से खोलो",
@@ -552,12 +558,14 @@ const words: Translation = {
   "ui.conversationReplyEditor.replyingTo": "<handle/> को रिप्लाई",
   "ui.conversationReplyEditor.placeholder": "तुम्हारी रिप्लाई, तुम्हारे अपने शब्दों में",
   "ui.conversationReplyEditor.postTitle": "अपने अकाउंट से X पर रिप्लाई पोस्ट करो (⌘↵)",
+  "ui.conversationReplyEditor.postTitleNostr": "अपने Nostr एजेंट के रूप में जवाब प्रकाशित करें (⌘↵)",
   "ui.conversationReplyEditor.post": "पोस्ट करो",
 
   // ── Saved query editor (src/components/ConversationQueryEditor.tsx) ──
   "ui.conversationQueryEditor.failed": "क्वेरी सेव नहीं हो सकी।",
   "ui.conversationQueryEditor.name": "नाम",
   "ui.conversationQueryEditor.queryPlaceholder": "X सर्च क्लॉज़ — तुम्हारे अपने शब्द, जैसे (\"sound money\" OR mises) (recommend OR \"what should I read\")",
+  "ui.conversationQueryEditor.queryPlaceholderNostr": "Nostr कीवर्ड या हैशटैग, जैसे #lightning invoice OR wallet",
   // The X search operators stay as written.
   "ui.conversationQueryEditor.safeTitle": "-is:retweet lang:en जोड़ो",
   "ui.conversationQueryEditor.safe": "सुरक्षित डिफ़ॉल्ट",
@@ -601,6 +609,10 @@ const words: Translation = {
   "lib.conversationsPresentation.signal.spam": "प्रचार जैसा लगता है",
   "lib.conversationsPresentation.signal.reply": "खुद एक रिप्लाई है",
   "lib.conversationsPresentation.signal.aged": "पुरानी — स्कोर घटा",
+  "lib.conversationsPresentation.signal.topic": "क्वेरी से मेल",
+  "lib.conversationsPresentation.signal.zaps": "ज़ैप मिले",
+  "lib.conversationsPresentation.signal.trust": "पहुँच योग्य प्रोफ़ाइल",
+  "lib.conversationsPresentation.signal.bot": "बॉट खाता",
   "lib.conversationsPresentation.weight.need": "सवाल पूछता है",
   "lib.conversationsPresentation.weight.needHint": "मैं कैसे करूँ, किसी को पता है, ढूँढ रहा हूँ…",
   "lib.conversationsPresentation.weight.replies": "चलता थ्रेड",

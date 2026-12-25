@@ -53,6 +53,9 @@ export default function ConversationQueriesPanel({
                 >
                   <td className="px-3 py-2 align-top font-medium whitespace-nowrap text-stone-800 dark:text-zinc-200">
                     {q.name}
+                    <span className="ml-1.5 rounded-full border border-stone-300 px-1.5 text-[10px] uppercase text-stone-500 dark:border-zinc-700 dark:text-zinc-400">
+                      {q.channel === "x" ? "X" : "Nostr"}
+                    </span>
                     {tuned > 0 && (
                       <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 text-[10px] text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
                         {t("ui.conversationQueriesPanel.tuned", { n: tuned })}

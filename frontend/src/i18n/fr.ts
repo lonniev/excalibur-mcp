@@ -465,6 +465,8 @@ const words: Translation = {
   // ── Leads page (src/components/ConversationsPage.tsx) ──
   "ui.conversationsPage.title": "Pistes",
   "ui.conversationsPage.connectX": "Connecter X →",
+  "ui.conversationsPage.provisionAgentCta": "Créer l'agent Nostr →",
+  "ui.conversationsPage.provisionAgent": "Créez un agent Nostr avant de chercher des prospects Nostr.",
   "ui.conversationsPage.dateFound": "Trouvée",
   "ui.conversationsPage.datePosted": "Publiée",
   "ui.conversationsPage.status.new": "nouvelle",
@@ -482,7 +484,9 @@ const words: Translation = {
   "ui.conversationsPage.queryFallback": "requête",
   "ui.conversationsPage.runLabel": "« {{label}} »",
   "ui.conversationsPage.adhocPlaceholder": "Recherche ponctuelle, par ex. (\"MCP server\" OR \"MCP tool\") (monetize OR billing)",
+  "ui.conversationsPage.adhocPlaceholderNostr": "Recherche Nostr ponctuelle, p. ex. #bitcoin lightning invoice",
   "ui.conversationsPage.adhocTitle": "Chercher dans les 7 derniers jours de X sans enregistrer la requête",
+  "ui.conversationsPage.adhocTitleNostr": "Chercher des notes Nostr publiques sans enregistrer la requête",
   "ui.conversationsPage.run": "Lancer",
   "ui.conversationsPage.allLeads": "Toutes les pistes",
   "ui.conversationsPage.searchPlaceholder": "Chercher un texte ou un @compte (regex)…",
@@ -508,6 +512,7 @@ const words: Translation = {
   "ui.conversationsPage.from": "Via <sources/>",
   "ui.conversationsPage.replied": "Répondu {{when}}",
   "ui.conversationsPage.openOnX": "Ouvrir sur X",
+  "ui.conversationsPage.openOnNostr": "Ouvrir sur Nostr",
 
   // ── Saved queries (src/components/ConversationQueriesPanel.tsx) ──
   "ui.conversationQueriesPanel.title": "Requêtes enregistrées",
@@ -523,6 +528,7 @@ const words: Translation = {
 
   // ── Reply box (src/components/ConversationReplyEditor.tsx) ──
   "ui.conversationReplyEditor.connectFirst": "Connecte ton compte X avant de répondre.",
+  "ui.conversationReplyEditor.provisionAgent": "Créez un agent Nostr avant de répondre à un prospect Nostr.",
   "ui.conversationReplyEditor.failed": "Impossible de publier la réponse.",
   "ui.conversationReplyEditor.handedOff": "X ne nous laisse répondre par l'API que si l'auteur t'a mentionné — tes mots t'attendent donc dans l'éditeur de X. Appuie sur Poster là-bas, puis confirme ici.",
   "ui.conversationReplyEditor.openAgain": "Rouvrir X",
@@ -532,12 +538,14 @@ const words: Translation = {
   "ui.conversationReplyEditor.replyingTo": "En réponse à <handle/>",
   "ui.conversationReplyEditor.placeholder": "Ta réponse, avec tes propres mots",
   "ui.conversationReplyEditor.postTitle": "Publier la réponse sur X avec ton compte (⌘↵)",
+  "ui.conversationReplyEditor.postTitleNostr": "Publier la réponse en tant qu'agent Nostr (⌘↵)",
   "ui.conversationReplyEditor.post": "Publier",
 
   // ── Saved query editor (src/components/ConversationQueryEditor.tsx) ──
   "ui.conversationQueryEditor.failed": "Impossible d'enregistrer la requête.",
   "ui.conversationQueryEditor.name": "Nom",
   "ui.conversationQueryEditor.queryPlaceholder": "Clause de recherche X — tes propres mots, par ex. (\"sound money\" OR mises) (recommend OR \"what should I read\")",
+  "ui.conversationQueryEditor.queryPlaceholderNostr": "Mots-clés ou hashtags Nostr, p. ex. #lightning invoice OR wallet",
   "ui.conversationQueryEditor.safeTitle": "Ajouter -is:retweet lang:en",
   "ui.conversationQueryEditor.safe": "filtres sûrs",
   "ui.conversationQueryEditor.save": "Enregistrer",
@@ -579,6 +587,10 @@ const words: Translation = {
   "lib.conversationsPresentation.signal.spam": "Semble promotionnel",
   "lib.conversationsPresentation.signal.reply": "Est lui-même une réponse",
   "lib.conversationsPresentation.signal.aged": "Plus ancien — score réduit",
+  "lib.conversationsPresentation.signal.topic": "Correspond à la requête",
+  "lib.conversationsPresentation.signal.zaps": "Zappé",
+  "lib.conversationsPresentation.signal.trust": "Profil joignable",
+  "lib.conversationsPresentation.signal.bot": "Compte bot",
   "lib.conversationsPresentation.weight.need": "Pose une question",
   "lib.conversationsPresentation.weight.needHint": "comment faire, quelqu'un sait, je cherche…",
   "lib.conversationsPresentation.weight.replies": "Fil actif",

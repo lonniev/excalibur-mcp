@@ -128,8 +128,9 @@ CREATE TABLE IF NOT EXISTS follower_snapshot (
     PRIMARY KEY (npub, captured_on)
 );
 
--- Conversation leads: a patron's saved X search selectors (no domain vocabulary
--- lives server-side) and the scored questioners each run found.
+-- Conversation leads: a patron's saved search selectors (no domain vocabulary
+-- lives server-side) and the scored questioners each run found. `channel` is
+-- x|nostr; `since_id` is X's watermark, `since_ts` is Nostr's unix cursor.
 CREATE TABLE IF NOT EXISTS conversation_queries (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     npub                TEXT NOT NULL,
@@ -141,7 +142,9 @@ CREATE TABLE IF NOT EXISTS conversation_queries (
     last_run_at         TIMESTAMPTZ,
     last_run_posts_read INT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    channel             TEXT NOT NULL DEFAULT 'x',
+    since_ts            BIGINT
 );
 
 CREATE INDEX IF NOT EXISTS conversation_queries_owner_idx
@@ -150,14 +153,15 @@ CREATE INDEX IF NOT EXISTS conversation_queries_owner_idx
 CREATE UNIQUE INDEX IF NOT EXISTS conversation_queries_name_uniq
     ON conversation_queries (npub, lower(name));
 
--- One row per (patron, X conversation). `status` is the patron's and a re-run
--- never touches it.
+-- One row per (patron, channel, conversation). `status` is the patron's and a
+-- re-run never touches it. Historical X rows keep channel='x'; `native_id`
+-- holds the tweet id or the Nostr event id. `tweet_id` is set on X rows only.
 CREATE TABLE IF NOT EXISTS conversations (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     npub             TEXT NOT NULL,
     query_text       TEXT NOT NULL,
     conversation_id  TEXT NOT NULL,
-    tweet_id         TEXT NOT NULL,
+    tweet_id         TEXT,
     author_id        TEXT NOT NULL,
     author_username  TEXT NOT NULL,
     author_followers INT,
@@ -175,11 +179,19 @@ CREATE TABLE IF NOT EXISTS conversations (
     last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     status_at        TIMESTAMPTZ,
     reply_tweet_id   TEXT,
-    replied_at       TIMESTAMPTZ
+    replied_at       TIMESTAMPTZ,
+    channel          TEXT NOT NULL DEFAULT 'x',
+    native_id        TEXT,
+    native_thread_id TEXT,
+    author_npub      TEXT,
+    author_nip05     TEXT,
+    author_lud16     TEXT,
+    reply_native_id  TEXT,
+    reply_url        TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS conversations_owner_conv_uniq
-    ON conversations (npub, conversation_id);
+CREATE UNIQUE INDEX IF NOT EXISTS conversations_owner_channel_conv_uniq
+    ON conversations (npub, channel, conversation_id);
 
 CREATE INDEX IF NOT EXISTS conversations_owner_score_idx
     ON conversations (npub, status, score DESC);

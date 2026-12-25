@@ -391,13 +391,18 @@ async def _ensure_domain_schema(vault: Any) -> None:
         "last_run_at TIMESTAMPTZ, "
         "last_run_posts_read INT, "
         "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
-        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
+        "channel TEXT NOT NULL DEFAULT 'x', "
+        "since_ts BIGINT)",
 
         f"CREATE INDEX IF NOT EXISTS conversation_queries_owner_idx "
         f"ON {t('conversation_queries')} (npub, updated_at DESC)",
 
         f"CREATE UNIQUE INDEX IF NOT EXISTS conversation_queries_name_uniq "
         f"ON {t('conversation_queries')} (npub, lower(name))",
+
+        f"ALTER TABLE {t('conversation_queries')} ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'x'",
+        f"ALTER TABLE {t('conversation_queries')} ADD COLUMN IF NOT EXISTS since_ts BIGINT",
 
         # One row per (patron, X conversation). What is kept of a third party's
         # post is public and only what opens the thread and scores it: text,
@@ -408,7 +413,7 @@ async def _ensure_domain_schema(vault: Any) -> None:
         "npub TEXT NOT NULL, "
         "query_text TEXT NOT NULL, "
         "conversation_id TEXT NOT NULL, "
-        "tweet_id TEXT NOT NULL, "
+        "tweet_id TEXT, "
         "author_id TEXT NOT NULL, "
         "author_username TEXT NOT NULL, "
         "author_followers INT, "
@@ -424,15 +429,45 @@ async def _ensure_domain_schema(vault: Any) -> None:
         "status TEXT NOT NULL DEFAULT 'new', "  # new|seen|engaged|dismissed
         "found_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
         "last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
-        "status_at TIMESTAMPTZ)",
+        "status_at TIMESTAMPTZ, "
+        "channel TEXT NOT NULL DEFAULT 'x', "
+        "native_id TEXT, "
+        "native_thread_id TEXT, "
+        "author_npub TEXT, "
+        "author_nip05 TEXT, "
+        "author_lud16 TEXT, "
+        "reply_native_id TEXT, "
+        "reply_url TEXT)",
 
         # The patron's own reply, once posted through eXcalibur: X's id for it
         # and when. Set together with status='engaged'; never by a search run.
         f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS reply_tweet_id TEXT",
         f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ",
 
-        f"CREATE UNIQUE INDEX IF NOT EXISTS conversations_owner_conv_uniq "
-        f"ON {t('conversations')} (npub, conversation_id)",
+        # Channel-native lead identity. Historical X rows stay: channel defaults
+        # to x, native_id backfills from tweet_id, uniqueness widens so a Nostr
+        # thread id cannot collide with an X conversation id.
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'x'",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS native_id TEXT",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS native_thread_id TEXT",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS author_npub TEXT",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS author_nip05 TEXT",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS author_lud16 TEXT",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS reply_native_id TEXT",
+        f"ALTER TABLE {t('conversations')} ADD COLUMN IF NOT EXISTS reply_url TEXT",
+        f"ALTER TABLE {t('conversations')} ALTER COLUMN tweet_id DROP NOT NULL",
+        f"UPDATE {t('conversations')} SET native_id = tweet_id "
+        "WHERE native_id IS NULL AND tweet_id IS NOT NULL",
+        f"UPDATE {t('conversations')} SET native_thread_id = conversation_id "
+        "WHERE native_thread_id IS NULL AND conversation_id IS NOT NULL",
+        (
+            f"DROP INDEX IF EXISTS {t('conversations').rsplit('.', 1)[0]}."
+            "conversations_owner_conv_uniq"
+            if "." in t("conversations")
+            else "DROP INDEX IF EXISTS conversations_owner_conv_uniq"
+        ),
+        f"CREATE UNIQUE INDEX IF NOT EXISTS conversations_owner_channel_conv_uniq "
+        f"ON {t('conversations')} (npub, channel, conversation_id)",
 
         f"CREATE INDEX IF NOT EXISTS conversations_owner_score_idx "
         f"ON {t('conversations')} (npub, status, score DESC)",

@@ -88,6 +88,7 @@ def _harness(client, *, saved=None):
 async def _find(client, **kw):
     runtime, prepare, x_err, dbm = _harness(client, saved=kw.pop("saved", None))
     with patch.object(tools, "db", dbm):
+        kw.setdefault("channel", "x")
         out = await tools.find(
             NPUB, runtime=runtime, tool_id=TOOL, prepare_client=prepare,
             x_error_to_response=x_err, **kw,
@@ -367,17 +368,18 @@ async def test_save_query_create_checks_name_and_limit():
     with patch.object(tools.db, "find_query_by_name", new=AsyncMock(return_value=None)), \
          patch.object(tools.db, "count_queries", new=AsyncMock(return_value=0)), \
          patch.object(tools.db, "create_query", new=AsyncMock(return_value={"id": QID})) as cq:
-        out = await tools.save_query(NPUB, name=" Mine ", query="mcp", weights={"need": 5})
+        out = await tools.save_query(NPUB, name=" Mine ", query="mcp", weights={"need": 5}, channel="x")
     assert out == {"success": True, "query": {"id": QID}}
     assert cq.await_args.kwargs == {"name": "Mine", "query": "mcp", "weights": {"need": 5},
-                                    "safe_defaults": True}
+                                    "safe_defaults": True, "channel": "x"}
 
 
 @pytest.mark.asyncio
 async def test_save_query_update_patches_only_given_fields():
-    with patch.object(tools.db, "update_query", new=AsyncMock(return_value={"id": QID})) as uq:
+    with patch.object(tools.db, "get_query", new=AsyncMock(return_value={"id": QID, "channel": "x"})), \
+         patch.object(tools.db, "update_query", new=AsyncMock(return_value={"id": QID})) as uq:
         await tools.save_query(NPUB, query_id=QID, safe_defaults=False)
-    assert uq.await_args.kwargs == {"name": None, "query": None, "weights": None, "safe_defaults": False}
+    assert uq.await_args.kwargs == {"name": None, "query": None, "weights": None, "safe_defaults": False, "channel": None}
 
 
 @pytest.mark.asyncio
@@ -400,7 +402,8 @@ def test_conversation_tools_are_in_domain_tool_registry():
     from excalibur_mcp.server import _DOMAIN_TOOLS, TOOL_REGISTRY
 
     expected = {
-        "find_conversations": "heavy",
+        "find_conversations": "read",
+        "find_conversations_x": "heavy",
         "list_conversations": "free",
         "set_conversation_status": "free",
         "list_conversation_queries": "free",
@@ -414,6 +417,7 @@ def test_conversation_tools_are_in_domain_tool_registry():
         assert by_cap[capability].category == category
         assert uid[14] == "5"  # UUIDv5 nibble — capability_uuid, not a hand-typed id
     assert by_cap["find_conversations"].pricing_hint_value > 0
+    assert by_cap["find_conversations_x"].pricing_hint_value > by_cap["find_conversations"].pricing_hint_value
 
 
 @pytest.mark.asyncio
@@ -479,7 +483,9 @@ async def test_reply_posts_in_thread_and_marks_engaged():
     client = ReplyClient()
     out, runtime, dbm = await _reply(client, row=LEAD, conversation_id=RID, text="  Thanks — try this  ")
     assert client.calls == [{"text": "Thanks — try this", "in_reply_to": "123"}]
-    dbm.record_reply.assert_awaited_once_with(NPUB, RID, "999")
+    dbm.record_reply.assert_awaited_once_with(
+        NPUB, RID, "999", reply_native_id="999", reply_url="https://x.com/i/status/999",
+    )
     assert out["success"] and out["reply"] == {"tweet_id": "999", "url": "https://x.com/i/status/999"}
     assert out["conversation"]["status"] == "engaged"
     assert out["conversation"]["reply_url"] == "https://x.com/i/status/999"

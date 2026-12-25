@@ -494,6 +494,8 @@ export const en = {
   // ── Leads page (src/components/ConversationsPage.tsx) ──
   "ui.conversationsPage.title": "Leads",
   "ui.conversationsPage.connectX": "Connect X →",
+  "ui.conversationsPage.provisionAgentCta": "Provision Nostr agent →",
+  "ui.conversationsPage.provisionAgent": "Provision a Nostr agent before searching Nostr leads.",
   // Date filter fields: when a lead was found, when its post was posted.
   "ui.conversationsPage.dateFound": "Found",
   "ui.conversationsPage.datePosted": "Posted",
@@ -516,7 +518,9 @@ export const en = {
   // {{label}} is the search text the patron typed.
   "ui.conversationsPage.runLabel": "“{{label}}”",
   "ui.conversationsPage.adhocPlaceholder": "One-off search, e.g. (\"MCP server\" OR \"MCP tool\") (monetize OR billing)",
+  "ui.conversationsPage.adhocPlaceholderNostr": "One-off Nostr search, e.g. #bitcoin lightning invoice",
   "ui.conversationsPage.adhocTitle": "Search X's last 7 days without saving the query",
+  "ui.conversationsPage.adhocTitleNostr": "Search public Nostr notes without saving the query",
   "ui.conversationsPage.run": "Run",
   "ui.conversationsPage.allLeads": "All leads",
   "ui.conversationsPage.searchPlaceholder": "Search text or @handle (regex)…",
@@ -546,6 +550,7 @@ export const en = {
   // {{when}} is a date and time.
   "ui.conversationsPage.replied": "Replied {{when}}",
   "ui.conversationsPage.openOnX": "Open on X",
+  "ui.conversationsPage.openOnNostr": "Open on Nostr",
 
   // ── Saved queries (src/components/ConversationQueriesPanel.tsx) ──
   "ui.conversationQueriesPanel.title": "Saved queries",
@@ -562,6 +567,7 @@ export const en = {
 
   // ── Reply box (src/components/ConversationReplyEditor.tsx) ──
   "ui.conversationReplyEditor.connectFirst": "Connect your X account before replying.",
+  "ui.conversationReplyEditor.provisionAgent": "Provision a Nostr agent before replying to a Nostr lead.",
   "ui.conversationReplyEditor.failed": "Couldn't post the reply.",
   "ui.conversationReplyEditor.handedOff": "X only lets us reply through the API where the author has mentioned you — so your words are waiting in X's composer. Press Post there, then confirm here.",
   "ui.conversationReplyEditor.openAgain": "Open X again",
@@ -572,12 +578,14 @@ export const en = {
   "ui.conversationReplyEditor.replyingTo": "Replying to <handle/>",
   "ui.conversationReplyEditor.placeholder": "Your reply, in your own words",
   "ui.conversationReplyEditor.postTitle": "Post the reply to X with your account (⌘↵)",
+  "ui.conversationReplyEditor.postTitleNostr": "Publish the reply as your Nostr agent (⌘↵)",
   "ui.conversationReplyEditor.post": "Post",
 
   // ── Saved query editor (src/components/ConversationQueryEditor.tsx) ──
   "ui.conversationQueryEditor.failed": "Couldn't save the query.",
   "ui.conversationQueryEditor.name": "Name",
   "ui.conversationQueryEditor.queryPlaceholder": "X search clause — your own nouns, e.g. (\"sound money\" OR mises) (recommend OR \"what should I read\")",
+  "ui.conversationQueryEditor.queryPlaceholderNostr": "Nostr keywords or hashtags, e.g. #lightning invoice OR wallet",
   // The X search operators stay as written.
   "ui.conversationQueryEditor.safeTitle": "Append -is:retweet lang:en",
   "ui.conversationQueryEditor.safe": "safe defaults",
@@ -624,6 +632,10 @@ export const en = {
   "lib.conversationsPresentation.signal.spam": "Looks promotional",
   "lib.conversationsPresentation.signal.reply": "Is itself a reply",
   "lib.conversationsPresentation.signal.aged": "Older — score decayed",
+  "lib.conversationsPresentation.signal.topic": "Matches the query",
+  "lib.conversationsPresentation.signal.zaps": "Zapped",
+  "lib.conversationsPresentation.signal.trust": "Reachable profile",
+  "lib.conversationsPresentation.signal.bot": "Bot account",
   "lib.conversationsPresentation.weight.need": "Asks a question",
   "lib.conversationsPresentation.weight.needHint": "how do I, anyone know, looking for…",
   "lib.conversationsPresentation.weight.replies": "Live thread",

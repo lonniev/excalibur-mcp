@@ -194,20 +194,24 @@ _DOMAIN_TOOLS = [
                  title="Save a snippet", behavior=SAVES, intent="Create or update a saved post snippet"),
     ToolIdentity(tool_id=capability_uuid("delete_snippet"), capability="delete_snippet", category="free",
                  title="Delete a snippet", behavior=DELETES, intent="Delete a saved post snippet"),
-    # Conversation leads — find X questioners the patron could answer with a
-    # marketing reply. The search is `heavy` because every post X returns is
-    # billed to the OPERATOR's X project ($0.005/post, pay-per-use); the seed
-    # fare is a placeholder the operator tunes in Pricing Studio. Paging the
-    # stored result, setting a lead's status and keeping the saved-query catalog
-    # are free: proof-gated and npub-scoped like Snippets. Read-only on X.
-    ToolIdentity(tool_id=capability_uuid("find_conversations"), capability="find_conversations", category="heavy",
-                 title="Find conversations", behavior=SEARCHES_X, intent="Search X for questioners you could answer; score and store them",
+    # Conversation leads — find questioners the patron could answer. Nostr is
+    # the default channel and a relay read (`read`). An X search still bills
+    # the operator's X project per post returned, so `channel="x"` refunds the
+    # read fare and charges the companion `find_conversations_x` identity
+    # (`heavy`). One MCP tool cannot carry two categories; the companion lives
+    # in the registry so Pricing Studio can price X separately. Paging stored
+    # leads, status, and the saved-query catalog stay free.
+    ToolIdentity(tool_id=capability_uuid("find_conversations"), capability="find_conversations", category="read",
+                 title="Find conversations", behavior=SEARCHES_X, intent="Search Nostr (default) or X for questioners you could answer; score and store them",
+                 pricing_hint_type="flat", pricing_hint_value=1),
+    ToolIdentity(tool_id=capability_uuid("find_conversations_x"), capability="find_conversations_x", category="heavy",
+                 title="Find conversations on X", behavior=SEARCHES_X, intent="X-channel fare for find_conversations; not a separate MCP tool",
                  pricing_hint_type="flat", pricing_hint_value=25),
     # The patron's own reply into a lead's thread — they wrote it, they pressed
     # Post; eXcalibur carries it with their token and flips the lead to engaged
     # on X's confirmation. A write, seed-priced like post_tweet.
     ToolIdentity(tool_id=capability_uuid("reply_to_conversation"), capability="reply_to_conversation", category="write",
-                 title="Reply to a conversation", behavior=CREATES_REMOTE, intent="Post your reply into a lead's thread on X and mark it engaged",
+                 title="Reply to a conversation", behavior=CREATES_REMOTE, intent="Post your reply into a lead's thread on Nostr or X and mark it engaged",
                  pricing_hint_type="flat", pricing_hint_value=3),
     ToolIdentity(tool_id=capability_uuid("list_conversations"), capability="list_conversations", category="free",
                  title="List conversations", behavior=READS, intent="Page through this patron's stored conversation leads"),
@@ -1228,49 +1232,73 @@ async def find_conversations(
     max_posts: int = 100,
     weights: dict | None = None,
     safe_defaults: bool = True,
+    channel: str = "",
     npub: PatronNpub = "",
 ) -> dict:
-    """Search X's last 7 days for people asking something you could answer,
+    """Search Nostr (default) or X for people asking something you could answer,
     score each thread 0..100, and store the result under your npub for
     ``list_conversations`` to page through.
 
-    Pass exactly one of ``query_id`` (a saved query from
-    ``save_conversation_query``) or ``query`` (an ad-hoc X search clause — your
-    domain nouns are the selector; X has no ``?`` operator). ``safe_defaults``
-    appends ``-is:retweet lang:en``;
-    your own posts are always excluded. ``max_posts`` caps the read
-    (10..300) — every post X returns is billed to the operator, which is what
-    this tool's fare covers. A saved query re-run reads only posts newer than
-    its last run. ``weights`` overrides the scoring for this call (keys:
-    need, replies, band, spam, reply, replies_min, followers_min,
-    followers_max, decay_hours).
+    ``channel`` is ``nostr`` (default) or ``x``. A saved ``query_id`` uses that
+    query's stored channel unless ``channel`` is passed. Pass exactly one of
+    ``query_id`` or ``query``. Nostr search reads public relays (NIP-50 when a
+    relay supports it, otherwise hashtag filters and keyword matching) and
+    excludes your npub and your eXcalibur Nostr agent. X search keeps the last
+    7 days, ``safe_defaults`` (``-is:retweet lang:en``), and own-account
+    exclusion. ``max_posts`` caps the read (10..300).
+
+    Fare: Nostr is the ``read`` tier. ``channel="x"`` refunds that debit and
+    charges the ``heavy`` companion identity ``find_conversations_x``, because
+    every post X returns is billed to the operator. A single MCP tool has one
+    static category; the companion is how X stays ``heavy``.
 
     Returns ``{run_id, posts_read, pages, new, refreshed, skipped_own, skipped_dupe,
-    truncated_reason, top:[…]}``. Nothing is posted, liked or replied to —
-    the reply is yours to write and send by hand.
+    truncated_reason, top:[…], channel}``.
 
     Args:
         query_id: UUID of a saved query to run. Give this or ``query``.
-        query: An ad-hoc X search clause, up to 463 characters, with no ``?``
-            operator. Give this or ``query_id``.
-        max_posts: Most posts to read from X, 10..300.
-        weights: Scoring overrides for this call, an object whose keys are any
-            of ``need``, ``replies``, ``band``, ``spam``, ``reply``,
-            ``replies_min``, ``followers_min``, ``followers_max``,
-            ``decay_hours`` with integer values, laid over the saved query's
-            weights or the defaults; null adds no overrides.
-        safe_defaults: ``true`` appends ``-is:retweet lang:en`` to an ad-hoc ``query``; a saved query uses its own setting.
+        query: An ad-hoc search clause. Give this or ``query_id``.
+        max_posts: Most posts to read, 10..300.
+        weights: Scoring overrides for this call.
+        safe_defaults: X only: ``true`` appends ``-is:retweet lang:en``.
+        channel: ``nostr`` or ``x``. Blank uses the saved query's channel, or
+            ``nostr`` for an ad-hoc search.
     """
+    from excalibur_mcp.channels import CHANNEL_X, PRIMARY_CHANNEL, normalize_channel
+    from excalibur_mcp.db import conversations as conversations_db
     from excalibur_mcp.tools import conversations as conversations_tools
+
+    billed = capability_uuid("find_conversations")
+    resolved = (channel or "").strip().lower()
+    if not resolved and query_id:
+        try:
+            saved = await conversations_db.get_query(npub, conversations_tools._require_uuid(query_id, "query_id"))
+        except ValueError:
+            saved = None
+        resolved = str((saved or {}).get("channel") or PRIMARY_CHANNEL)
+    if not resolved:
+        resolved = PRIMARY_CHANNEL
+    try:
+        resolved = normalize_channel(resolved, default=PRIMARY_CHANNEL)
+    except ValueError:
+        await runtime.rollback_debit(billed, npub)
+        raise
+
+    if resolved == CHANNEL_X:
+        await runtime.rollback_debit(billed, npub)
+        billed = capability_uuid("find_conversations_x")
+        charged = await runtime.debit_or_deny(billed, npub, tool_kwargs={"channel": "x"})
+        if isinstance(charged, dict):
+            return charged
 
     return await conversations_tools.find(
         npub,
         runtime=runtime,
-        tool_id=capability_uuid("find_conversations"),
+        tool_id=billed,
         prepare_client=_prepare_x_client,
         x_error_to_response=_x_api_error_to_response,
         query_id=query_id, query=query, max_posts=max_posts, weights=weights,
-        safe_defaults=safe_defaults,
+        safe_defaults=safe_defaults, channel=channel or resolved,
     )
 
 
@@ -1281,18 +1309,18 @@ async def reply_to_conversation(
     text: str,
     npub: PatronNpub = "",
 ) -> dict:
-    """Post your reply into one of your leads' threads on X (``conversation_id``
-    is the row id from ``list_conversations``). ``text`` is up to 280 characters;
-    markdown inline formatting is converted the same way ``post_tweet`` does it.
-    Posted with your own X token as a reply to the lead's post; on X's
-    confirmation the lead is marked ``engaged`` and remembers the reply. A
-    refused post changes nothing and refunds the fare. Returns
-    ``{reply:{tweet_id,url}, conversation}``.
+    """Post your reply into one of your leads' threads (``conversation_id``
+    is the row id from ``list_conversations``). An X lead keeps the 280-character
+    cap, posts with your X token, and still returns ``x_reply_not_permitted``
+    when X's standing rule refuses. A Nostr lead is signed by your eXcalibur
+    Nostr agent as a kind-1 note with NIP-10 ``e``/``p`` tags; the 280-character
+    cap does not apply. On confirmation the lead is marked ``engaged`` and
+    remembers ``reply_native_id`` and ``reply_url``. A refused post changes
+    nothing and refunds the fare.
 
     Args:
         conversation_id: The lead's row UUID (``id`` from ``list_conversations``).
-        text: Your reply, 1..280 characters, with optional markdown inline
-            formatting.
+        text: Your reply. X: 1..280 characters. Nostr: 1..5000 characters.
     """
     from excalibur_mcp.tools import conversations as conversations_tools
 
@@ -1322,6 +1350,7 @@ async def list_conversations(
     date_from: str = "",
     date_to: str = "",
     date_field: str = "found",
+    channel: str = "",
     npub: PatronNpub = "",
 ) -> dict:
     """Page through your stored conversation leads, server-side sorted and
@@ -1332,9 +1361,10 @@ async def list_conversations(
     ``score|found|seen|posted|replies|followers``; ``sort_dir`` is ``asc|desc``.
     ``search`` is a case-insensitive regex over the post text or author handle.
     ``date_from``/``date_to`` bound ``date_field`` (``found|posted``). ``page``
-    is 0-indexed; ``page_size`` is 1..100. Free, owner-scoped. Each row carries
-    ``url`` — the thread on X — so you can open it without calling X yourself,
-    and ``query_ids``, the saved queries that found it.
+    is 0-indexed; ``page_size`` is 1..100. ``channel`` is ``all`` (default),
+    ``nostr``, or ``x`` — ``all`` keeps stored X leads visible beside Nostr
+    leads. Free, owner-scoped. Each row carries ``url`` (X status or
+    ``njump.me``) and ``query_ids``, the saved queries that found it.
     Returns ``{conversations:[…], total, page, page_size}``.
 
     Args:
@@ -1357,6 +1387,7 @@ async def list_conversations(
         date_to: Upper bound on ``date_field`` — ``YYYY-MM-DD`` or an ISO-8601
             instant; blank for none.
         date_field: The date the bounds apply to: ``found`` or ``posted``.
+        channel: ``all`` (default), ``nostr``, or ``x``.
     """
     from excalibur_mcp.tools import conversations as conversations_tools
 
@@ -1365,6 +1396,7 @@ async def list_conversations(
         status=status, min_score=min_score,
         sort_col=sort_col, sort_dir=sort_dir, page=page, page_size=page_size,
         search=search, date_from=date_from, date_to=date_to, date_field=date_field,
+        channel=channel,
     )
 
 
@@ -1410,13 +1442,15 @@ async def save_conversation_query(
     query_id: str = "",
     weights: dict | None = None,
     safe_defaults: bool | None = None,
+    channel: str = "",
     npub: PatronNpub = "",
 ) -> dict:
-    """Save a named X search clause to run with ``find_conversations``. Omit
+    """Save a named search clause to run with ``find_conversations``. Omit
     ``query_id`` to create; pass it to update in place — only the fields you pass
-    change, and a changed ``query`` resets the last-run watermark. ``weights``
-    holds only the scoring values you override. At most 50 saved queries per
-    npub; names are unique per npub. Free and owner-scoped. Returns
+    change, and a changed ``query`` or ``channel`` resets the last-run watermark.
+    ``channel`` defaults to ``nostr`` on create. ``weights`` holds only the
+    scoring values you override. At most 50 saved queries per npub; names are
+    unique per npub. Free and owner-scoped. Returns
     ``{"success": true, "query": …}``.
 
     Args:
@@ -1431,12 +1465,14 @@ async def save_conversation_query(
             ``decay_hours`` with integer values; null keeps the current ones.
         safe_defaults: ``true`` appends X's safe-default filters when the query
             runs; null keeps the current value (and means ``true`` on create).
+        channel: ``nostr`` or ``x``. Blank means ``nostr`` on create and keeps
+            the stored channel on update.
     """
     from excalibur_mcp.tools import conversations as conversations_tools
 
     return await conversations_tools.save_query(
         npub, query_id=query_id, name=name, query=query, weights=weights,
-        safe_defaults=safe_defaults,
+        safe_defaults=safe_defaults, channel=channel,
     )
 
 
