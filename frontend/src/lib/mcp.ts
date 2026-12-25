@@ -313,10 +313,25 @@ export interface ProvisionNostrAgentResult extends NostrAgentIdentity {
   profile?: { accepted?: number; attempted?: number; relays?: RelayAnswer[] };
   relay_list?: { accepted?: number; attempted?: number; relays?: RelayAnswer[] };
   first_party_relay?: FirstPartyRelayStatus;
+  /// Live NIP-05 registration in tollbooth-dpyc.org/.well-known/nostr.json
+  /// (present only when the new or previous NIP-05 is @tollbooth-dpyc.org).
+  nip05_registration?: Nip05RegistrationStatus;
+}
+
+export interface Nip05RegistrationStatus {
+  attempted?: boolean;
+  ok?: boolean;
+  action?: "register" | "clear";
+  nip05?: string | null;
+  conflict?: boolean;
+  error?: string;
+  hint?: string;
+  verify_url?: string;
 }
 
 /// provision_nostr_agent (paid): mint or refresh the patron's own labeled Nostr
-/// agent. An empty argument keeps the stored value; rotate mints a new key.
+/// agent. An empty argument keeps the stored value, except nip05 where "" clears
+/// it (omit nip05 to keep it); rotate mints a new key.
 export async function provisionNostrAgent(opts: ProvisionNostrAgentOpts): Promise<ProvisionNostrAgentResult> {
   const args: Record<string, unknown> = {};
   if (opts.displayName !== undefined) args.display_name = opts.displayName;
