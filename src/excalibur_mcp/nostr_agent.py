@@ -55,6 +55,13 @@ ALLOWLIST_HINT = (
     "name in dpyc-community infra/nostr.json; the relay re-syncs its allowlist every "
     "15 minutes, after which re-run provision_nostr_agent."
 )
+VOUCHED_HINT = (
+    "{pubkey} was allowlisted on {relay} via NIP-86, but the relay still refused this "
+    "write. Re-run provision_nostr_agent in a few minutes; no nostr.json change is needed."
+)
+VOUCH_FAILED_HINT = (
+    " The automatic NIP-86 allowlist vouch did not succeed ({error})."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,17 +183,59 @@ def report_dict(report: PublishReport) -> dict[str, Any]:
     }
 
 
-def first_party_status(report: PublishReport, pubkey_hex: str) -> dict[str, Any]:
+def first_party_status(
+    report: PublishReport, pubkey_hex: str, relay_vouch: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """What the first-party relay did, with the allowlist fix when it refused."""
     for result in report.relays:
         if result.relay.rstrip("/") == FIRST_PARTY_RELAY:
             status: dict[str, Any] = {
                 "relay": FIRST_PARTY_RELAY, "accepted": result.ok, "error": result.error,
             }
-            if not result.ok:
-                status["hint"] = ALLOWLIST_HINT.format(relay=FIRST_PARTY_RELAY, pubkey=pubkey_hex)
+            if relay_vouch and relay_vouch.get("ok"):
+                status["allowlisted_via"] = "nip86"
+                if not result.ok:
+                    status["hint"] = VOUCHED_HINT.format(relay=FIRST_PARTY_RELAY, pubkey=pubkey_hex)
+            elif not result.ok:
+                hint = ALLOWLIST_HINT.format(relay=FIRST_PARTY_RELAY, pubkey=pubkey_hex)
+                if relay_vouch and relay_vouch.get("error"):
+                    hint += VOUCH_FAILED_HINT.format(error=relay_vouch["error"])
+                status["hint"] = hint
             return status
     return {"relay": FIRST_PARTY_RELAY, "accepted": False, "error": "not attempted"}
+
+
+def _service_key_hex(runtime: Any) -> str | None:
+    """The MCP's own Nostr service key (operator nsec), or None if unavailable."""
+    try:
+        return runtime._get_nsec_hex() or None
+    except Exception:  # noqa: BLE001 - vouching is best-effort
+        return None
+
+
+def _patron_pubkey_hex(patron_npub: str) -> str:
+    try:
+        from tollbooth.npub import npub_to_hex
+
+        return str(npub_to_hex(patron_npub))
+    except Exception:  # noqa: BLE001
+        return patron_npub
+
+
+async def vouch_agent_on_first_party_relay(
+    runtime: Any, patron_npub: str, pubkey_hex: str, relay_urls: list[str],
+) -> dict[str, Any]:
+    """Ask the first-party relay (NIP-86 allowpubkey, signed by the service key)
+    to allowlist this agent's pubkey. Best-effort."""
+    from excalibur_mcp import nip86
+
+    if not any(url.rstrip("/") == FIRST_PARTY_RELAY for url in relay_urls):
+        return {
+            "attempted": False, "ok": False, "relay": FIRST_PARTY_RELAY, "pubkey": pubkey_hex,
+            "error": "first-party relay not in the agent's relay list",
+        }
+    reason = f"excalibur-agent:{_patron_pubkey_hex(patron_npub)[:12]}"
+    return await nip86.allow_pubkey(FIRST_PARTY_RELAY, _service_key_hex(runtime), pubkey_hex, reason)
 
 
 # -- identity --------------------------------------------------------------------
@@ -261,6 +310,19 @@ async def provision(
     )
 
     relay_urls = await publish_relays(row["relays"])
+
+    # Vouch for the agent on the first-party relay BEFORE announcing, so the
+    # kind 0 / kind 10002 writes are accepted there without a nostr.json PR.
+    relay_vouch = await vouch_agent_on_first_party_relay(runtime, patron_npub, pubkey_hex, relay_urls)
+    old_key_revoked: dict[str, Any] | None = None
+    old_pubkey = str(prior.get("pubkey_hex") or "")
+    if rotate and not created and old_pubkey and old_pubkey != pubkey_hex:
+        from excalibur_mcp import nip86
+
+        old_key_revoked = await nip86.ban_pubkey(
+            FIRST_PARTY_RELAY, _service_key_hex(runtime), old_pubkey, "excalibur-agent rotated",
+        )
+
     profile = build_profile_metadata_event(
         secret_hex,
         name=row["name"],
@@ -291,7 +353,9 @@ async def provision(
         "rotated": bool(rotate and not created),
         "profile": report_dict(profile_report),
         "relay_list": report_dict(list_report),
-        "first_party_relay": first_party_status(profile_report, pubkey_hex),
+        "first_party_relay": first_party_status(profile_report, pubkey_hex, relay_vouch),
+        "relay_vouch": relay_vouch,
+        **({"old_key_revoked": old_key_revoked} if old_key_revoked is not None else {}),
     }
 
 
