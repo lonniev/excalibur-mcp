@@ -258,6 +258,120 @@ export async function postNostrMessage(message: string): Promise<PostNostrMessag
   return callTool<PostNostrMessageResult>("post_nostr_message", { message });
 }
 
+// ─── Nostr agent & first-class Nostr publishing (per patron) ───────────────
+
+export interface FirstPartyRelayStatus {
+  relay?: string;
+  accepted?: boolean;
+  error?: string | null;
+  hint?: string;
+}
+
+export interface RelayAnswer {
+  relay?: string;
+  ok?: boolean;
+  accepted?: boolean;
+  error?: string | null;
+}
+
+/// get_nostr_agent (free): the patron's Nostr agent public identity, or
+/// {provisioned:false} before provision_nostr_agent has run. Never key material.
+export interface NostrAgentIdentity {
+  provisioned?: boolean;
+  agent_npub?: string;
+  agent_pubkey_hex?: string;
+  nip05?: string | null;
+  display_name?: string | null;
+  about?: string | null;
+  picture?: string | null;
+  relays?: string[];
+  profile_event_id?: string | null;
+  relay_list_event_id?: string | null;
+  success?: boolean;
+  error?: string;
+  error_code?: string;
+  message?: string;
+}
+
+export async function getNostrAgent(): Promise<NostrAgentIdentity> {
+  return callTool<NostrAgentIdentity>("get_nostr_agent", {});
+}
+
+export interface ProvisionNostrAgentOpts {
+  displayName?: string;
+  about?: string;
+  nip05?: string;
+  picture?: string;
+  /// Extra wss:// relays; replaces the stored extras when given.
+  relays?: string[];
+  rotate?: boolean;
+}
+
+export interface ProvisionNostrAgentResult extends NostrAgentIdentity {
+  created?: boolean;
+  rotated?: boolean;
+  profile?: { accepted?: number; attempted?: number; relays?: RelayAnswer[] };
+  relay_list?: { accepted?: number; attempted?: number; relays?: RelayAnswer[] };
+  first_party_relay?: FirstPartyRelayStatus;
+}
+
+/// provision_nostr_agent (paid): mint or refresh the patron's own labeled Nostr
+/// agent. An empty argument keeps the stored value; rotate mints a new key.
+export async function provisionNostrAgent(opts: ProvisionNostrAgentOpts): Promise<ProvisionNostrAgentResult> {
+  const args: Record<string, unknown> = {};
+  if (opts.displayName !== undefined) args.display_name = opts.displayName;
+  if (opts.about !== undefined) args.about = opts.about;
+  if (opts.nip05 !== undefined) args.nip05 = opts.nip05;
+  if (opts.picture !== undefined) args.picture = opts.picture;
+  if (opts.relays !== undefined) args.relays = opts.relays;
+  if (opts.rotate) args.rotate = true;
+  return callTool<ProvisionNostrAgentResult>("provision_nostr_agent", args);
+}
+
+export interface PublishNostrPostOpts {
+  content: string;
+  kind?: 1 | 30023;
+  title?: string;
+  summary?: string;
+  teaser?: string;
+  hashtags?: string[];
+  imageUrl?: string;
+  canonicalUrl?: string;
+  /// Article d tag (kind 30023).
+  identifier?: string;
+}
+
+export interface PublishNostrPostResult {
+  success?: boolean;
+  kind?: number;
+  author_npub?: string;
+  event_id?: string;
+  nevent?: string | null;
+  naddr?: string | null;
+  identifier?: string;
+  note?: { relays?: RelayAnswer[] };
+  article?: { relays?: RelayAnswer[] };
+  teaser?: { nevent?: string } | null;
+  first_party_relay?: FirstPartyRelayStatus;
+  error?: string;
+  error_code?: string;
+  message?: string;
+}
+
+/// publish_nostr_post (paid): publish a note or article signed by the patron's
+/// Nostr agent. Needs nothing from X.
+export async function publishNostrPost(opts: PublishNostrPostOpts): Promise<PublishNostrPostResult> {
+  const args: Record<string, unknown> = { content: opts.content, kind: opts.kind ?? 1 };
+  if (opts.title) args.title = opts.title;
+  if (opts.summary) args.summary = opts.summary;
+  if (opts.teaser) args.teaser = opts.teaser;
+  if (opts.hashtags?.length) args.hashtags = opts.hashtags;
+  if (opts.imageUrl) args.image_url = opts.imageUrl;
+  if (opts.canonicalUrl) args.canonical_url = opts.canonicalUrl;
+  if (opts.identifier) args.identifier = opts.identifier;
+  return callTool<PublishNostrPostResult>("publish_nostr_post", args);
+}
+
 // ─── Refine a region (server-side; the operator's key never leaves the BE) ──
 
 export interface RefineResult {

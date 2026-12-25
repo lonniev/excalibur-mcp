@@ -16,6 +16,7 @@ const ConversationsPage = lazy(() => import("./components/ConversationsPage"));
 const ContentEditorPage = lazy(() => import("./components/ContentEditorPage"));
 const WalletPage = lazy(() => import("./components/WalletPage"));
 const ProfilePage = lazy(() => import("./components/ProfilePage"));
+const ChannelsPage = lazy(() => import("./components/ChannelsPage"));
 const SchedulerPage = lazy(() => import("./components/SchedulerPage"));
 const CalendarPage = lazy(() => import("./components/CalendarPage"));
 const PerformancePage = lazy(() => import("./components/PerformancePage"));
@@ -58,6 +59,7 @@ export default function App() {
               <Route path="performance" element={<PerformancePage />} />
               <Route path="conversations" element={<ConversationsPage />} />
               <Route path="profile" element={<ProfilePage />} />
+              <Route path="channels" element={<ChannelsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

@@ -1,6 +1,6 @@
 // Profile: the package's AccountPage in eXcalibur's look, its folding groups
 // carrying the panels only eXcalibur has: your language (You), your account's
-// health (Money), the X connection (This site), the operator's health (Operator).
+// health (Money), a one-line Channels summary (This site), the operator's health (Operator).
 
 import type { ReactNode } from "react";
 import type { Theme } from "@tollbooth-dpyc/web";
@@ -12,7 +12,7 @@ import {
   timezonePickerStyles,
   usageStyles,
 } from "../lib/packageStyles";
-import XConnectPanel from "./XConnectPanel";
+import ChannelsSummaryCard from "./ChannelsSummaryCard";
 import { PatronFundingStatus, OperatorFundingStatus } from "./FundingStatusPanels";
 import { useT, WORDS, type Translate } from "../i18n";
 
@@ -41,7 +41,7 @@ export default function ProfilePage() {
           </section>
         ),
         money: <PatronFundingStatus />,
-        site: <XConnectPanel />,
+        site: <ChannelsSummaryCard />,
         operator: <OperatorFundingStatus />,
       }}
       usage={{ classNames: usageStyles }}

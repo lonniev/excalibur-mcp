@@ -21,9 +21,11 @@ export default function Nav() {
     { href: "/calendar", label: t("ui.nav.calendar") },
     { href: "/scheduler", label: t("ui.nav.scheduler") },
     { href: "/wallet", label: t("ui.nav.wallet") },
+    { href: "/channels", label: t("ui.nav.channels") },
   ];
   const accountLinks: readonly SiteNavItem[] = [
     { href: "/profile", label: t("ui.nav.profileTheme") },
+    { href: "/channels", label: t("ui.nav.channels") },
     { href: "/wallet", label: t("ui.nav.wallet") },
   ];
   const { session } = useAppShell();
