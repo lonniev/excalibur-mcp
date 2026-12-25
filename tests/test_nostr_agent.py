@@ -73,6 +73,27 @@ class _Relays:
                              failed_count=len(results) - ok, any_ok=ok > 0)
 
 
+@pytest.fixture(autouse=True)
+def vouch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str | None]]:
+    """Record NIP-86 vouches instead of calling the relay over HTTP."""
+    from excalibur_mcp import nip86
+
+    calls: list[tuple[str, str, str | None]] = []
+
+    async def _allow(relay: str, key: str | None, pubkey: str, reason: str | None = None, **kw: Any):
+        calls.append(("allowpubkey", pubkey, key))
+        return {"attempted": bool(key), "ok": bool(key), "relay": relay, "pubkey": pubkey,
+                **({} if key else {"error": "service Nostr key unavailable; relay vouch skipped"})}
+
+    async def _ban(relay: str, key: str | None, pubkey: str, reason: str | None = None, **kw: Any):
+        calls.append(("banpubkey", pubkey, key))
+        return {"attempted": bool(key), "ok": bool(key), "relay": relay, "pubkey": pubkey}
+
+    monkeypatch.setattr(nip86, "allow_pubkey", _allow)
+    monkeypatch.setattr(nip86, "ban_pubkey", _ban)
+    return calls
+
+
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
@@ -223,6 +244,7 @@ async def test_rotate_mints_a_new_key(store, monkeypatch):
 
 
 async def test_first_party_refusal_names_the_allowlist_fix(store, monkeypatch):
+    monkeypatch.setattr(nostr_agent, "_service_key_hex", lambda runtime: None)  # vouch unavailable
     relays = _relays(monkeypatch, refuse={
         nostr_agent.FIRST_PARTY_RELAY: "blocked: pubkey not in allowlist",
     })
@@ -280,3 +302,89 @@ def test_public_identity_carries_no_key_material():
     assert out["agent_npub"] == pubkey.bech32()
     assert out["relays"] == [nostr_agent.FIRST_PARTY_RELAY, PRIMAL]
     assert "sealed" not in json.dumps(out)
+
+
+# -- NIP-86 relay vouching ---------------------------------------------------------
+
+async def test_provision_vouches_before_publishing(store, monkeypatch, vouch):
+    order: list[str] = []
+    relays = _relays(monkeypatch)
+    original = relays.__call__
+
+    async def _publish(event, urls, *a):
+        order.append("publish")
+        return await original(event, urls, *a)
+
+    monkeypatch.setattr(nostr_agent, "publish_event", _publish)
+    from excalibur_mcp import nip86
+    real_allow = nip86.allow_pubkey
+
+    async def _allow(*a, **kw):
+        order.append("vouch")
+        return await real_allow(*a, **kw)
+
+    monkeypatch.setattr(nip86, "allow_pubkey", _allow)
+    out = await nostr_agent.provision(_Runtime(), PATRON)
+    assert order[0] == "vouch" and order.count("publish") == 2
+    assert vouch == [("allowpubkey", out["agent_pubkey_hex"], OPERATOR_HEX)]
+    assert out["relay_vouch"]["ok"] is True
+    assert out["first_party_relay"]["allowlisted_via"] == "nip86"
+    assert "old_key_revoked" not in out
+    assert OPERATOR_HEX not in json.dumps(out)
+
+
+async def test_rotate_revokes_the_old_agent_key(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON)
+    vouch.clear()
+    rotated = await nostr_agent.provision(_Runtime(), PATRON, rotate=True)
+    assert ("allowpubkey", rotated["agent_pubkey_hex"], OPERATOR_HEX) in vouch
+    assert ("banpubkey", first["agent_pubkey_hex"], OPERATOR_HEX) in vouch
+    assert rotated["old_key_revoked"]["ok"] is True
+    assert rotated["old_key_revoked"]["pubkey"] == first["agent_pubkey_hex"]
+
+
+async def test_missing_service_key_falls_back_gracefully(store, monkeypatch, vouch):
+    _relays(monkeypatch, refuse={nostr_agent.FIRST_PARTY_RELAY: "blocked: pubkey not allowed"})
+    # Sealing needs the operator key, so provision an agent first, then refresh without it.
+    await nostr_agent.provision(_Runtime(), PATRON)
+
+    class _Refresh(_Runtime):
+        def _get_nsec_hex(self):
+            return OPERATOR_HEX
+
+    out = await nostr_agent.provision(_Refresh(), PATRON)
+    assert out["relay_vouch"]["ok"] is True
+
+    monkeypatch.setattr(nostr_agent, "_service_key_hex", lambda runtime: None)
+    out = await nostr_agent.provision(_Runtime(), PATRON)
+    assert out["relay_vouch"]["attempted"] is False and out["relay_vouch"]["ok"] is False
+    assert out["success"] is True
+    assert "infra/nostr.json" in out["first_party_relay"]["hint"]
+    assert "vouch did not succeed" in out["first_party_relay"]["hint"]
+
+
+async def test_relay_error_does_not_break_provisioning(store, monkeypatch):
+    from excalibur_mcp import nip86
+
+    async def _boom(*a: Any, **kw: Any):
+        raise AssertionError("allow_pubkey itself must swallow errors")
+
+    _relays(monkeypatch, refuse={nostr_agent.FIRST_PARTY_RELAY: "blocked: pubkey not allowed"})
+
+    async def _fail(relay, key, pubkey, reason=None, **kw):
+        return {"attempted": True, "ok": False, "relay": relay, "pubkey": pubkey, "error": "relay down"}
+
+    monkeypatch.setattr(nip86, "allow_pubkey", _fail)
+    out = await nostr_agent.provision(_Runtime(), PATRON)
+    assert out["success"] is True
+    assert out["relay_vouch"]["error"] == "relay down"
+    assert "infra/nostr.json" in out["first_party_relay"]["hint"]
+    del _boom
+
+
+async def test_vouched_but_refused_hint_says_no_nostr_json_change(store, monkeypatch, vouch):
+    _relays(monkeypatch, refuse={nostr_agent.FIRST_PARTY_RELAY: "blocked: pubkey not allowed"})
+    out = await nostr_agent.provision(_Runtime(), PATRON)
+    hint = out["first_party_relay"]["hint"]
+    assert "NIP-86" in hint and "no nostr.json change" in hint
