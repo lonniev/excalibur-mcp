@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     # an owner who has not chosen their own (comma-separated). See utm.py.
     utm_default_hosts: str = "cafe.tollbooth-dpyc.com"
 
+    # Optional comma-separated HTTPS Blossom origins for ``upload_media``.
+    # Empty uses the built-in public server list; no operator setup is required.
+    blossom_servers: str = ""
+
     # ── Constraint Engine (opt-in) ───────────────────────────────────
     constraints_enabled: bool = False
     constraints_config: str | None = None

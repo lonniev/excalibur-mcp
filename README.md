@@ -120,6 +120,7 @@ labeled bot keypair per patron, minted by eXcalibur, stored only as ciphertext
 | `provision_nostr_agent` | Create or refresh your agent: publishes its kind-0 profile (NIP-24 `bot: true`, optional NIP-05, an `about` that names your npub) and its NIP-65 relay list with `wss://relay.tollbooth-dpyc.org` first. Returns `agent_npub` and `agent_pubkey_hex` |
 | `get_nostr_agent` | Read your agent's public identity (free) |
 | `publish_nostr_post` | Publish a kind-1 note, or a NIP-23 kind-30023 article plus a kind-1 teaser that embeds it (`nostr:naddr1…` and an `a` tag). Returns `event_id`, `nevent`, `naddr`, and every relay's answer |
+| `upload_media` | Upload a JPEG/PNG/GIF/WebP image to a public Blossom server (BUD-02) signed by your Nostr agent, and optionally attach it to a stored post |
 
 The first-party relay accepts writes only from allowlisted pubkeys.
 `provision_nostr_agent` vouches for the agent there itself (NIP-86 `allowpubkey`,
@@ -241,7 +242,8 @@ src/excalibur_mcp/
   conversation_scoring.py  Pure scoring + query composition for conversation leads
   metrics_harvest.py       Post-metrics harvest cadence and derived reach scores
   nostr_note.py    Public Nostr notes signed by an ephemeral scribe key
-  tools/           Domain storage handlers (posts, snippets, voices, conversations, metrics)
+  media_store.py   Validate images and upload them to public Blossom servers (BUD-02)
+  tools/           Domain storage handlers (posts, snippets, voices, conversations, metrics, media)
   db/              eXcalibur persistence on the wheel's NeonVault (posts, snippets, voices,
                    conversations, metrics, scheduler runs, migrations)
 modal_app.py       Detached runner for long dynamic-block resolves (Modal)
@@ -303,6 +305,7 @@ encrypted Nostr DM -- `NEON_DATABASE_URL` is not read from the environment.
 |----------|-------------|
 | `SCHEDULER_WORKER_URL` | Public URL of the scheduled-post cron Worker (default: `https://excalibur-scheduler.lonniev.workers.dev`) |
 | `RESOLVE_BLOCK_BUDGET_MAX_S` | Ceiling, in seconds, on one dynamic block's LLM run (default: 1800); the job, lease and runner timeouts are derived from it |
+| `BLOSSOM_SERVERS` | Optional comma-separated HTTPS Blossom origins for `upload_media`. Empty uses the built-in public list |
 
 ## Troubleshooting
 

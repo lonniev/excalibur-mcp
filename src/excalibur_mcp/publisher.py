@@ -449,7 +449,7 @@ def _adhoc_nostr_doc(content: str, options: dict[str, Any]) -> dict[str, Any]:
     """A stored-post doc for an ad-hoc ``publish_nostr_post`` send."""
     nostr = {
         key: options[key]
-        for key in ("kind", "title", "summary", "teaser", "hashtags", "image", "canonical_url", "d")
+        for key in ("kind", "title", "summary", "teaser", "hashtags", "image", "canonical_url", "d", "imeta")
         if options.get(key) not in (None, "", [])
     }
     return {
