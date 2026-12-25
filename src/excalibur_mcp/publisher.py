@@ -445,6 +445,68 @@ async def _schedule_nostr_harvest(
         logger.exception("publisher: Nostr metrics schedule failed for %s", post_id)
 
 
+def _adhoc_nostr_doc(content: str, options: dict[str, Any]) -> dict[str, Any]:
+    """A stored-post doc for an ad-hoc ``publish_nostr_post`` send."""
+    nostr = {
+        key: options[key]
+        for key in ("kind", "title", "summary", "teaser", "hashtags", "image", "canonical_url", "d")
+        if options.get(key) not in (None, "", [])
+    }
+    return {
+        "channels": {"x": False, "nostr": True},
+        "nostr": nostr,
+        "blocks": [{"text": content}],
+    }
+
+
+async def record_adhoc_nostr_publish(
+    *,
+    npub: str,
+    content: str,
+    options: dict[str, Any],
+    result: dict[str, Any],
+    title: str | None = None,
+) -> str | None:
+    """Persist an ad-hoc Nostr publish and schedule its harvest. Best-effort.
+
+    ``publish_nostr_post`` used to return the relay report and leave no post
+    row, so Performance never saw the note. A recording miss must not fail a
+    send that already landed on a relay.
+    """
+    if not result.get("success"):
+        return None
+    event_id = str(result["event_id"]) if result.get("event_id") else None
+    naddr = str(result["naddr"]) if result.get("naddr") else None
+    if not event_id and not naddr:
+        return None
+    try:
+        existing = await posts_db.find_by_nostr_event_id(npub, event_id) if event_id else None
+        post_id = str((existing or {}).get("post_id") or "")
+        doc = _adhoc_nostr_doc(content, options)
+        if not post_id:
+            heading = title or options.get("title")
+            row = await posts_db.create_post(
+                npub=npub,
+                doc=doc,
+                text_cache=content,
+                publish_at=None,
+                recurrence=None,
+                cease_at=None,
+                status="sent",
+                client_req_id=None,
+                title=str(heading) if heading else None,
+            )
+            post_id = str(row["post_id"])
+        await _record_nostr(post_id, result)
+        await _schedule_nostr_harvest(
+            post_id=post_id, npub=npub, result=result, doc=doc, text=content,
+        )
+        return post_id
+    except Exception:  # noqa: BLE001 — never fail a live publish over its stamp
+        logger.exception("publisher: could not record ad-hoc Nostr publish for %s", npub[:16])
+        return None
+
+
 async def _record_nostr(target_id: str, result: dict[str, Any]) -> None:
     """Stamp the Nostr pointers on the row that records this send. Best-effort:
     the send is already durable, and a lost stamp is only lost reach display."""

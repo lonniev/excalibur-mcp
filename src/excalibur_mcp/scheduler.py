@@ -89,7 +89,7 @@ RESOLVE_RESULT_TTL_S = 3600
 # cached wheel layer serving old bytes under a new SHA. The commit read as
 # confirmation and confirmed nothing. Bump this string whenever the summary
 # changes, and a stale layer becomes visible in the heartbeat itself.
-_TICK_CONTRACT = "recover-post-resolve-harvest/1"
+_TICK_CONTRACT = "recover-post-resolve-harvest/2"
 
 
 def _who() -> dict[str, str]:
