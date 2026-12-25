@@ -479,6 +479,8 @@ async def list_posts(
             "publish_at": str(r["publish_at"]) if r.get("publish_at") else None,
             "updated_at": str(r.get("updated_at") or ""),
             "tweet_url": r.get("tweet_url") or None,
+            "nostr_event_id": r.get("nostr_event_id") or None,
+            "nostr_naddr": r.get("nostr_naddr") or None,
             "last_sent_at": str(r["last_sent_at"]) if r.get("last_sent_at") else None,
             "last_attempt_at": str(r["last_attempt_at"]) if r.get("last_attempt_at") else None,
             "last_attempt_reason": r.get("last_attempt_reason") or None,

@@ -1015,6 +1015,8 @@ async def test_list_posts_returns_channel_membership():
          patch.object(posts_db, "fetch", AsyncMock(return_value=rows)):
         out = await posts_db.list_posts(NPUB)
     assert out["posts"][0]["channels"] == {"x": True, "nostr": True}
+    assert out["posts"][0]["nostr_event_id"] == "evt1"
+    assert out["posts"][0]["nostr_naddr"] is None
 
 
 @pytest.mark.asyncio

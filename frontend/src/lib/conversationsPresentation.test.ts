@@ -133,7 +133,9 @@ describe("replyCharsLeft", () => {
   });
 });
 
-import { replyIntentUrl } from "./conversationsPresentation.ts";
+import {
+  leadAuthorUrl, leadChannel, leadOpenLabel, leadOpenUrl, leadReplyUrl, replyIntentUrl,
+} from "./conversationsPresentation.ts";
 
 describe("replyIntentUrl", () => {
   it("prefills in_reply_to and the text, URL-encoded", () => {
@@ -141,5 +143,48 @@ describe("replyIntentUrl", () => {
     assert.equal(u.origin + u.pathname, "https://x.com/intent/post");
     assert.equal(u.searchParams.get("in_reply_to"), "123");
     assert.equal(u.searchParams.get("text"), "hi there & thanks");
+  });
+});
+
+describe("lead open links", () => {
+  const nostr = {
+    channel: "nostr" as const,
+    url: "https://njump.me/nevent1qqstest",
+    nevent: "nevent1qqstest",
+    native_id: "ab".repeat(32),
+    author_npub: "npub1authorauthorauthorauthorauthorauthorauthorauthorm9z0",
+    reply_url: "https://njump.me/nevent1reply",
+    reply_native_id: "cd".repeat(32),
+  };
+  const leaked = {
+    ...nostr,
+    url: "https://x.com/ann/status/None",
+    reply_url: "https://x.com/i/status/999",
+  };
+  const xLead = {
+    channel: "x" as const,
+    url: "https://x.com/ann/status/5",
+    tweet_id: "5",
+    reply_url: "https://x.com/i/status/9",
+  };
+
+  it("sends Nostr leads to njump.me and never to x.com", () => {
+    assert.equal(leadChannel(nostr), "nostr");
+    assert.equal(leadOpenUrl(nostr), "https://njump.me/nevent1qqstest");
+    assert.equal(leadAuthorUrl(nostr), `https://njump.me/${nostr.author_npub}`);
+    assert.equal(leadReplyUrl(nostr), "https://njump.me/nevent1reply");
+    assert.equal(leadOpenLabel(nostr), "ui.conversationsPage.openOnNostr");
+    assert.equal(leadOpenUrl(leaked).startsWith("https://njump.me/"), true);
+    assert.equal(leadOpenUrl(leaked).includes("x.com"), false);
+    assert.equal(leadReplyUrl(leaked)?.startsWith("https://njump.me/"), true);
+    assert.equal((leadReplyUrl(leaked) ?? "").includes("x.com"), false);
+  });
+
+  it("keeps X leads on x.com with the Open on X label", () => {
+    assert.equal(leadChannel(xLead), "x");
+    assert.equal(leadOpenUrl(xLead), "https://x.com/ann/status/5");
+    assert.equal(leadAuthorUrl(xLead), "https://x.com/ann/status/5");
+    assert.equal(leadReplyUrl(xLead), "https://x.com/i/status/9");
+    assert.equal(leadOpenLabel(xLead), "ui.conversationsPage.openOnX");
   });
 });

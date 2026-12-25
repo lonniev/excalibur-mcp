@@ -105,45 +105,111 @@ def _clamp_int(value: Any, lo: int, hi: int, what: str) -> int:
 
 
 _REPLY_MAX = 280
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_NJUMP = "https://njump.me/"
+_NOSTR_POINTER_PREFIXES = ("nevent1", "note1", "naddr1", "npub1", "nprofile1")
+
+
+def _is_hex64(value: Any) -> bool:
+    return bool(_HEX64.fullmatch(str(value or "").strip().lower()))
 
 
 def _lead_channel(row: dict[str, Any]) -> str:
     raw = str(row.get("channel") or "").strip().lower()
-    return raw if raw in (CHANNEL_NOSTR, CHANNEL_X) else CHANNEL_X
+    if raw in (CHANNEL_NOSTR, CHANNEL_X):
+        return raw
+    # A missing channel is X for legacy rows. Nostr identity without a tweet id
+    # is a Nostr lead even if an older writer omitted the column.
+    native = row.get("native_id") or row.get("conversation_id")
+    if row.get("author_npub") or (_is_hex64(native) and not row.get("tweet_id")):
+        return CHANNEL_NOSTR
+    return CHANNEL_X
+
+
+def _njump(pointer: str) -> str:
+    raw = str(pointer or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith(_NJUMP):
+        return raw
+    return f"{_NJUMP}{raw}"
+
+
+def _nostr_relay_hints() -> list[str]:
+    from excalibur_mcp.nostr_agent import FIRST_PARTY_RELAY
+
+    return [FIRST_PARTY_RELAY]
+
+
+def _nevent_for(event_id: str, author_hex: str | None = None) -> str:
+    raw = str(event_id or "").strip()
+    if not raw:
+        return ""
+    lowered = raw.lower()
+    if lowered.startswith(_NOSTR_POINTER_PREFIXES):
+        return raw
+    try:
+        from tollbooth.nostr_publish import encode_nevent
+
+        author = author_hex if author_hex and _is_hex64(author_hex) else None
+        return encode_nevent(raw, _nostr_relay_hints(), author, 1)
+    except Exception:  # noqa: BLE001
+        return raw
+
+
+def _npub_for(row: dict[str, Any]) -> str:
+    npub = str(row.get("author_npub") or "").strip()
+    if npub.startswith("npub1"):
+        return npub
+    author = str(row.get("author_id") or "").strip().lower()
+    if not _is_hex64(author):
+        return ""
+    try:
+        from pynostr.key import PublicKey
+
+        return PublicKey(bytes.fromhex(author)).bech32()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _url_for(row: dict[str, Any]) -> str:
     if _lead_channel(row) == CHANNEL_NOSTR:
         native = row.get("native_id") or row.get("conversation_id")
-        if native:
-            try:
-                from tollbooth.nostr_publish import encode_nevent
-
-                author = str(row.get("author_id") or "") or None
-                nevent = encode_nevent(str(native), None, author, 1)
-                return f"https://njump.me/{nevent}"
-            except Exception:  # noqa: BLE001
-                return f"https://njump.me/{native}"
-        return ""
+        if not native:
+            return ""
+        author = str(row.get("author_id") or "") or None
+        return _njump(_nevent_for(str(native), author))
     return f"https://x.com/{row.get('author_username')}/status/{row.get('tweet_id')}"
 
 
-def _with_url(row: dict[str, Any]) -> dict[str, Any]:
-    out = {**row, "url": _url_for(row)}
-    if row.get("reply_url"):
-        return out
+def _reply_url_for(row: dict[str, Any], channel: str) -> str | None:
+    stored = str(row.get("reply_url") or "").strip()
     rid = row.get("reply_native_id") or row.get("reply_tweet_id")
-    if _lead_channel(row) == CHANNEL_NOSTR and rid:
-        try:
-            from tollbooth.nostr_publish import encode_nevent
+    if channel == CHANNEL_NOSTR:
+        if stored.startswith(_NJUMP) and "x.com" not in stored and "twitter.com" not in stored:
+            return stored
+        if rid:
+            return _njump(_nevent_for(str(rid)))
+        return None
+    if stored:
+        return stored
+    if rid:
+        return f"https://x.com/i/status/{rid}"
+    return None
 
-            out["reply_url"] = f"https://njump.me/{encode_nevent(str(rid))}"
-        except Exception:  # noqa: BLE001
-            out["reply_url"] = f"https://njump.me/{rid}"
-    elif rid:
-        out["reply_url"] = f"https://x.com/i/status/{rid}"
-    else:
-        out["reply_url"] = None
+
+def _with_url(row: dict[str, Any]) -> dict[str, Any]:
+    channel = _lead_channel(row)
+    out = {**row, "channel": channel, "url": _url_for(row), "reply_url": _reply_url_for(row, channel)}
+    if channel != CHANNEL_NOSTR:
+        return out
+    native = row.get("native_id") or row.get("conversation_id")
+    if native:
+        out["nevent"] = _nevent_for(str(native), str(row.get("author_id") or "") or None)
+    npub = _npub_for(row)
+    if npub:
+        out["author_npub"] = npub
+        out["author_url"] = _njump(npub)
     return out
 
 

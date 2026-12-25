@@ -116,6 +116,8 @@ export const en = {
   "ui.contentEditorPage.restore": "Restore",
   "ui.contentEditorPage.discard": "Discard",
   "ui.contentEditorPage.postedToXLabel": "Posted to X:",
+  "ui.contentEditorPage.postedToNostrLabel": "Posted to Nostr:",
+  "ui.contentEditorPage.openOnNostr": "Open on Nostr",
   "ui.contentEditorPage.peekAt": "Peek at {{url}}",
   "ui.contentEditorPage.publishedRecord": "↻ This is a published record. To change future postings, edit the recurring template.",
   "ui.contentEditorPage.editTemplate": "Edit the template →",
@@ -324,6 +326,8 @@ export const en = {
   "ui.postsPage.fromSeries": "from series",
   "ui.postsPage.fromSeriesTitle": "This is a published record. Open the recurring template it fired from.",
   "ui.postsPage.peekTitle": "Peek at the posted tweet ({{at}})",
+  "ui.postsPage.peekNostrTitle": "Open the posted note on Nostr ({{at}})",
+  "ui.postsPage.openOnNostr": "Open on Nostr",
   "ui.postsPage.postedAtTitle": "Posted to X at {{at}}",
   "ui.postsPage.duplicateTitle": "Duplicate — open an editable draft copy of this post (unscheduled)",
   "ui.postsPage.repostTitle": "Repost to X now",
@@ -411,6 +415,8 @@ export const en = {
   "ui.performancePage.trendStarted": "Tracking started {{date}}. The line appears once 2 or more days are recorded.",
   "ui.performancePage.trendEmpty": "Nothing recorded in this range yet.",
   "ui.performancePage.trendPoint": "{{date}} · {{value}}",
+  "ui.performancePage.openOnNostr": "Open on Nostr",
+  "ui.performancePage.openOnX": "Open on X",
   // Performance table columns (lib/performanceTable): short must stay a tight token, at most 8 characters
   "lib.performanceTable.postedShort": "Posted",
   "lib.performanceTable.postedFull": "Posted",
@@ -556,6 +562,7 @@ export const en = {
   "ui.conversationsPage.from": "From <sources/>",
   // {{when}} is a date and time.
   "ui.conversationsPage.replied": "Replied {{when}}",
+  "ui.conversationsPage.repliedOnNostr": "Replied {{when}} — open on Nostr",
   "ui.conversationsPage.openOnX": "Open on X",
   "ui.conversationsPage.openOnNostr": "Open on Nostr",
 
@@ -852,6 +859,8 @@ export const en = {
   "ui.calendarPage.count.coming_other": "{{count}} coming",
   "ui.calendarPage.count.paused_one": "{{count}} paused",
   "ui.calendarPage.count.paused_other": "{{count}} paused",
+  "ui.calendarPage.openOnNostr": "Open on Nostr",
+  "ui.calendarPage.openOnX": "Open on X",
   "ui.nav.posts": "Posts",
   "ui.nav.snippets": "Snippets",
   "ui.nav.compose": "Compose",

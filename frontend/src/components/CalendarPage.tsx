@@ -11,7 +11,7 @@ import { listPosts, type PostSummary } from "../lib/mcp";
 import { countsOf, occurrencesIn, type Occurrence, type OccurrenceKind } from "../lib/occurrences";
 import { refreshStyles } from "../lib/packageStyles";
 import ChannelFilter from "./ChannelFilter";
-import { channelsFilterParam, type ChannelId } from "../lib/channels";
+import { channelsFilterParam, nostrPostUrl, type ChannelId } from "../lib/channels";
 
 const MARK: Record<OccurrenceKind, string> = { sent: "✅", coming: "🕒", paused: "⏸️" };
 const KINDS: OccurrenceKind[] = ["sent", "coming", "paused"];
@@ -52,6 +52,26 @@ function Day({ list, timeZone }: { list: Occurrence[]; timeZone: string }) {
           <Link to={`/post/${o.post.post_id}`} className="min-w-0 flex-1 truncate hover:underline">
             {o.post.title || o.post.excerpt || o.post.post_id}
           </Link>
+          {o.kind === "sent" && nostrPostUrl(o.post) && (
+            <a
+              href={nostrPostUrl(o.post)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 text-xs text-amber-600 hover:underline dark:text-amber-400"
+            >
+              {t("ui.calendarPage.openOnNostr")}
+            </a>
+          )}
+          {o.kind === "sent" && o.post.tweet_url && (
+            <a
+              href={o.post.tweet_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 text-xs text-amber-600 hover:underline dark:text-amber-400"
+            >
+              {t("ui.calendarPage.openOnX")}
+            </a>
+          )}
           <span className="text-xs text-stone-500 dark:text-zinc-400 shrink-0">{t(`ui.calendarPage.kind.${o.kind}`)}</span>
         </li>
       ))}

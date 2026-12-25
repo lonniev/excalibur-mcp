@@ -15,6 +15,8 @@ import {
   formatLinkPlacement,
   nextPerfSort,
   normalizeLinkPlacement,
+  performanceOpenLabel,
+  performanceOpenUrl,
   perfSortColumn,
   sortPerformancePosts,
   sortValue,
@@ -184,5 +186,17 @@ describe("perfSortColumn — short labels fit fixed-width cols (#373)", () => {
       const { full } = perfSortColumn(key);
       assert.ok(full.length > 0, `${key} missing full label`);
     }
+  });
+});
+
+describe("performanceOpenUrl", () => {
+  it("opens Nostr rows on njump.me and X rows on x.com", () => {
+    const nostr = post({ post_id: "n1", channel: "nostr", native_id: "ab".repeat(32) });
+    const x = post({ post_id: "x1", channel: "x", tweet_id: "99", native_id: "99" });
+    assert.equal(performanceOpenUrl(nostr), `https://njump.me/${"ab".repeat(32)}`);
+    assert.equal(performanceOpenLabel(nostr), "ui.performancePage.openOnNostr");
+    assert.equal(performanceOpenUrl(nostr).includes("x.com"), false);
+    assert.equal(performanceOpenUrl(x), "https://x.com/i/status/99");
+    assert.equal(performanceOpenLabel(x), "ui.performancePage.openOnX");
   });
 });

@@ -231,7 +231,82 @@ async def test_find_nostr_stores_channel_and_excludes_agent():
     assert out["success"] and out["channel"] == "nostr"
     rows = dbm.upsert_conversations.await_args.args[1]
     assert len(rows) == 1 and rows[0]["native_id"] == "b" * 64
+    top = out["top"][0]
+    assert top["url"].startswith("https://njump.me/nevent1")
+    assert "x.com" not in top["url"]
+    assert str(top.get("nevent") or "").startswith("nevent1")
     runtime.rollback_debit.assert_not_awaited()
+
+
+def test_nostr_lead_urls_use_njump_nevent_and_author_npub():
+    event_id = "ab" * 32
+    author = "cd" * 32
+    row = {
+        "channel": "nostr",
+        "native_id": event_id,
+        "conversation_id": event_id,
+        "author_id": author,
+        "author_username": "ann",
+        "tweet_id": None,
+        "reply_native_id": "ef" * 32,
+        "reply_url": "https://x.com/i/status/should-not-leak",
+    }
+    out = tools._with_url(row)
+    assert out["channel"] == "nostr"
+    assert out["url"].startswith("https://njump.me/nevent1")
+    assert "x.com" not in out["url"]
+    assert out["nevent"].startswith("nevent1")
+    assert out["author_url"].startswith("https://njump.me/npub1")
+    assert out["reply_url"].startswith("https://njump.me/nevent1")
+    assert "x.com" not in (out["reply_url"] or "")
+
+
+def test_nostr_lead_url_falls_back_to_hex_when_nevent_cannot_encode():
+    row = {
+        "channel": "nostr",
+        "native_id": "not-a-hex-event",
+        "conversation_id": "not-a-hex-event",
+        "author_id": "zz",
+    }
+    out = tools._with_url(row)
+    assert out["url"] == "https://njump.me/not-a-hex-event"
+    assert "x.com" not in out["url"]
+
+
+def test_missing_channel_with_hex_native_id_is_treated_as_nostr():
+    row = {
+        "native_id": "11" * 32,
+        "conversation_id": "11" * 32,
+        "author_id": "22" * 32,
+        "author_npub": "npub1exampleexampleexampleexampleexampleexampleexampleexampleex",
+        "tweet_id": None,
+    }
+    out = tools._with_url(row)
+    assert out["channel"] == "nostr"
+    assert out["url"].startswith("https://njump.me/")
+    assert "x.com" not in out["url"]
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_returns_njump_url_for_nostr_leads():
+    event_id = "ab" * 32
+    paged = {
+        "conversations": [{
+            "channel": "nostr",
+            "native_id": event_id,
+            "conversation_id": event_id,
+            "author_id": "cd" * 32,
+            "author_username": "ann",
+            "tweet_id": None,
+        }],
+        "total": 1, "page": 0, "page_size": 25,
+    }
+    with patch.object(tools.db, "list_conversations", new=AsyncMock(return_value=paged)):
+        out = await tools.list_(NPUB)
+    lead = out["conversations"][0]
+    assert lead["url"].startswith("https://njump.me/nevent1")
+    assert lead["nevent"].startswith("nevent1")
+    assert "x.com" not in lead["url"]
 
 
 @pytest.mark.asyncio

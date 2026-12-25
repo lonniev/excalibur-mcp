@@ -42,7 +42,7 @@ import { Tx } from "@tollbooth-dpyc/web/react";
 import SchedulerPendingCard from "./SchedulerPendingCard";
 import { RefreshButton } from "@tollbooth-dpyc/web/react";
 import ChannelFilter from "./ChannelFilter";
-import { channelsFilterParam, type ChannelId } from "../lib/channels";
+import { channelsFilterParam, nostrPostUrl, type ChannelId } from "../lib/channels";
 
 // The status toggle-chiclets. Each is an independent include filter: toggled ON
 // means "show posts with this status", OFF means "exclude them" — together they
@@ -750,22 +750,46 @@ export default function PostsPage() {
                   </td>
                   <td className="px-3 py-2.5 align-top text-xs whitespace-nowrap">
                     {p.last_sent_at ? (
-                      p.tweet_url ? (
-                        <button
-                          onClick={(e) => { e.stopPropagation(); e.preventDefault(); setPreview({ url: p.tweet_url!, text: p.excerpt || "" }); }}
-                          className="inline-flex items-center gap-1 text-green-600 hover:underline dark:text-green-400"
-                          title={t("ui.postsPage.peekTitle", { at: fmt(p.last_sent_at, timeZone) })}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-                            <path d={ICONS.visibility} />
-                          </svg>
-                          {fmt(p.last_sent_at, timeZone)}
-                        </button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-green-600 dark:text-green-400" title={t("ui.postsPage.postedAtTitle", { at: fmt(p.last_sent_at, timeZone) })}>
-                          ✓ {fmt(p.last_sent_at, timeZone)}
-                        </span>
-                      )
+                      <span className="inline-flex flex-col items-start gap-0.5">
+                        {p.tweet_url ? (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); e.preventDefault(); setPreview({ url: p.tweet_url!, text: p.excerpt || "" }); }}
+                            className="inline-flex items-center gap-1 text-green-600 hover:underline dark:text-green-400"
+                            title={t("ui.postsPage.peekTitle", { at: fmt(p.last_sent_at, timeZone) })}
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                              <path d={ICONS.visibility} />
+                            </svg>
+                            {fmt(p.last_sent_at, timeZone)}
+                          </button>
+                        ) : nostrPostUrl(p) ? (
+                          <a
+                            href={nostrPostUrl(p)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-green-600 hover:underline dark:text-green-400"
+                            title={t("ui.postsPage.peekNostrTitle", { at: fmt(p.last_sent_at, timeZone) })}
+                          >
+                            {t("ui.postsPage.openOnNostr")}
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-green-600 dark:text-green-400" title={t("ui.postsPage.postedAtTitle", { at: fmt(p.last_sent_at, timeZone) })}>
+                            ✓ {fmt(p.last_sent_at, timeZone)}
+                          </span>
+                        )}
+                        {p.tweet_url && nostrPostUrl(p) && (
+                          <a
+                            href={nostrPostUrl(p)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-[11px] text-amber-600 hover:underline dark:text-amber-400"
+                          >
+                            {t("ui.postsPage.openOnNostr")}
+                          </a>
+                        )}
+                      </span>
                     ) : (
                       <span className="text-stone-400 dark:text-zinc-500">—</span>
                     )}

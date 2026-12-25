@@ -14,7 +14,10 @@ import {
   parseHashtagInput,
   saveDefaultChannels,
   serializeNostrOptions,
+  nostrLink,
+  nostrPostUrl,
   withChannels,
+  xStatusUrl,
   type PreferenceStore,
 } from "./channels.ts";
 
@@ -126,5 +129,14 @@ describe("doc.nostr", () => {
     assert.deepEqual(doc, { blocks: [{ text: "a" }], channels: { x: false, nostr: true }, nostr: { kind: 30023, title: "T" } });
     const plain = withChannels({ blocks: [], nostr: { kind: 30023 } }, { x: true, nostr: false }, { kind: 1 });
     assert.deepEqual(plain, { blocks: [], channels: { x: true, nostr: false } });
+  });
+});
+
+describe("public post links", () => {
+  it("opens Nostr posts on njump.me and X posts on x.com", () => {
+    assert.equal(nostrLink("nevent1abc"), "https://njump.me/nevent1abc");
+    assert.equal(nostrPostUrl({ nostr_naddr: "naddr1article", nostr_event_id: "ab".repeat(32) }), "https://njump.me/naddr1article");
+    assert.equal(nostrPostUrl({ nostr_event_id: "cd".repeat(32) }), `https://njump.me/${"cd".repeat(32)}`);
+    assert.equal(xStatusUrl("123"), "https://x.com/i/status/123");
   });
 });

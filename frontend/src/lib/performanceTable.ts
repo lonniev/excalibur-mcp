@@ -13,6 +13,7 @@
 import { languageLocale } from "@tollbooth-dpyc/web";
 import { tr } from "../i18n/index.ts";
 import type { MessageKey } from "../i18n/en.ts";
+import { nostrPostUrl, xStatusUrl } from "./channels.ts";
 import type { PerformancePost } from "./mcp.ts";
 
 export type PerfSortKey =
@@ -196,6 +197,16 @@ export function sortPerformancePosts(
     return av < bv ? -1 * mul : 1 * mul;
   });
   return copy;
+}
+
+/** Public page for a harvested post: njump.me on Nostr, x.com on X. */
+export function performanceOpenUrl(p: Pick<PerformancePost, "channel" | "native_id" | "tweet_id">): string {
+  if (p.channel === "nostr") return nostrPostUrl({ native_id: p.native_id });
+  return xStatusUrl(p.tweet_id || p.native_id);
+}
+
+export function performanceOpenLabel(p: Pick<PerformancePost, "channel">): MessageKey {
+  return p.channel === "nostr" ? "ui.performancePage.openOnNostr" : "ui.performancePage.openOnX";
 }
 
 /** Click-a-header state machine: same col toggles dir; new col starts desc. */
