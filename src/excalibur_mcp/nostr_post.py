@@ -171,14 +171,21 @@ async def publish_note(
     *,
     hashtags: Sequence[str] = (),
     image_urls: Sequence[str] = (),
+    reply_to_event_id: str | None = None,
+    root_event_id: str | None = None,
+    reply_to_pubkey: str | None = None,
+    relay_hint: str | None = None,
 ) -> dict[str, Any]:
     """Sign a kind-1 note as the agent and fan it out to the agent's relays.
 
     ``success`` is whether at least one relay accepted it; every relay's answer
     is in ``note.relays`` and the first-party relay's in ``first_party_relay``.
+    NIP-10 reply tags are attached when ``reply_to_event_id`` is set.
     """
     event = build_note_event(
         signer.secret_hex, content, hashtags=list(hashtags), image_urls=list(image_urls),
+        reply_to_event_id=reply_to_event_id, root_event_id=root_event_id,
+        reply_to_pubkey=reply_to_pubkey, relay_hint=relay_hint,
     )
     report = await publish_event(event, list(signer.relays))
     return {

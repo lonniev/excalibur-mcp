@@ -27,14 +27,15 @@ STATUSES: tuple[str, ...] = ("new", "seen", "engaged", "dismissed")
 QUERY_LIMIT_PER_NPUB = 50
 
 _QUERY_COLS = (
-    "id::text AS id, name, query, weights, safe_defaults, since_id, last_run_at, "
-    "last_run_posts_read, created_at, updated_at"
+    "id::text AS id, name, query, weights, safe_defaults, since_id, since_ts, last_run_at, "
+    "last_run_posts_read, created_at, updated_at, channel"
 )
 _LEAD_COLS = (
     "id::text AS id, query_text, conversation_id, tweet_id, "
     "author_id, author_username, author_followers, author_location, text, posted_at, "
     "reply_count, like_count, is_reply, has_media, score, signals, status, found_at, "
-    "last_seen_at, status_at, reply_tweet_id, replied_at"
+    "last_seen_at, status_at, reply_tweet_id, replied_at, channel, native_id, "
+    "native_thread_id, author_npub, author_nip05, author_lud16, reply_native_id, reply_url"
 )
 # The saved queries whose runs found a lead (ad hoc runs carry none). Aliased
 # ``c`` so it reads from the outer row.
@@ -102,11 +103,12 @@ async def find_query_by_name(npub: str, name: str) -> dict[str, Any] | None:
 
 async def create_query(
     npub: str, *, name: str, query: str, weights: dict[str, int], safe_defaults: bool,
+    channel: str = "x",
 ) -> dict[str, Any]:
     row = await fetchrow(
-        f"INSERT INTO conversation_queries (npub, name, query, weights, safe_defaults) "
-        f"VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING {_QUERY_COLS}",
-        npub, name, query, json.dumps(weights), safe_defaults,
+        f"INSERT INTO conversation_queries (npub, name, query, weights, safe_defaults, channel) "
+        f"VALUES ($1, $2, $3, $4::jsonb, $5, $6) RETURNING {_QUERY_COLS}",
+        npub, name, query, json.dumps(weights), safe_defaults, channel,
     )
     assert row is not None
     return row
@@ -120,9 +122,10 @@ async def update_query(
     query: str | None = None,
     weights: dict[str, int] | None = None,
     safe_defaults: bool | None = None,
+    channel: str | None = None,
 ) -> dict[str, Any] | None:
-    """Patch the provided fields; a changed query text resets ``since_id``
-    (the old watermark belongs to a different question)."""
+    """Patch the provided fields; a changed query text or channel resets the
+    watermarks (the old cursor belongs to a different question)."""
     sets: list[str] = []
     args: list[Any] = [npub, query_id]
     if name is not None:
@@ -132,6 +135,12 @@ async def update_query(
         args.append(query)
         sets.append(f"query = ${len(args)}")
         sets.append("since_id = NULL")
+        sets.append("since_ts = NULL")
+    if channel is not None:
+        args.append(channel)
+        sets.append(f"channel = ${len(args)}")
+        sets.append("since_id = NULL")
+        sets.append("since_ts = NULL")
     if weights is not None:
         args.append(json.dumps(weights))
         sets.append(f"weights = ${len(args)}::jsonb")
@@ -149,13 +158,15 @@ async def update_query(
 
 
 async def mark_query_run(
-    npub: str, query_id: str, *, since_id: str | None, posts_read: int,
+    npub: str, query_id: str, *, since_id: str | None = None, posts_read: int,
+    since_ts: int | None = None,
 ) -> None:
     await execute(
         "UPDATE conversation_queries SET since_id = COALESCE($3, since_id), "
+        "since_ts = COALESCE($5, since_ts), "
         "last_run_at = NOW(), last_run_posts_read = $4, updated_at = NOW() "
         "WHERE npub = $1 AND id = $2::uuid",
-        npub, query_id, since_id, int(posts_read),
+        npub, query_id, since_id, int(posts_read), since_ts,
     )
 
 
@@ -195,6 +206,7 @@ async def list_conversations(
     date_from: str | None = None,
     date_to: str | None = None,
     date_field: str = "found",
+    channel: str | None = None,
 ) -> dict[str, Any]:
     """Server-side sorted, offset-paginated, filtered lead list (the
     ``list_snippets`` shape). Returns ``{conversations, total, page, page_size}``.
@@ -230,9 +242,16 @@ async def list_conversations(
     if min_score > 0:
         params.append(int(min_score))
         where += f" AND score >= ${len(params)}"
+    if channel:
+        params.append(channel)
+        where += f" AND channel = ${len(params)}"
     if search:
         params.append(search)
-        where += f" AND (text ~* ${len(params)} OR author_username ~* ${len(params)})"
+        where += (
+            f" AND (text ~* ${len(params)} OR author_username ~* ${len(params)} "
+            f"OR COALESCE(author_npub, '') ~* ${len(params)} "
+            f"OR COALESCE(author_nip05, '') ~* ${len(params)})"
+        )
     if date_from:
         params.append(date_from)
         cast = "::timestamptz" if _is_instant_bound(date_from) else "::date"
@@ -296,18 +315,24 @@ async def upsert_conversations(
         out = await fetchrow(
             "INSERT INTO conversations AS c (npub, query_text, conversation_id, "
             "tweet_id, author_id, author_username, author_followers, author_location, "
-            "text, posted_at, reply_count, like_count, is_reply, has_media, score, signals) "
+            "text, posted_at, reply_count, like_count, is_reply, has_media, score, signals, "
+            "channel, native_id, native_thread_id, author_npub, author_nip05, author_lud16) "
             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, "
-            "$11, $12, $13, $14, $15, $16::jsonb) "
-            "ON CONFLICT (npub, conversation_id) DO UPDATE SET "
+            "$11, $12, $13, $14, $15, $16::jsonb, $17, $18, $19, $20, $21, $22) "
+            "ON CONFLICT (npub, channel, conversation_id) DO UPDATE SET "
             "reply_count = EXCLUDED.reply_count, "
             "like_count = EXCLUDED.like_count, "
             "author_followers = EXCLUDED.author_followers, "
             "last_seen_at = NOW(), "
             "tweet_id = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.tweet_id ELSE c.tweet_id END, "
+            "native_id = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.native_id ELSE c.native_id END, "
+            "native_thread_id = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.native_thread_id ELSE c.native_thread_id END, "
             "author_id = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.author_id ELSE c.author_id END, "
             "author_username = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.author_username ELSE c.author_username END, "
             "author_location = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.author_location ELSE c.author_location END, "
+            "author_npub = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.author_npub ELSE c.author_npub END, "
+            "author_nip05 = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.author_nip05 ELSE c.author_nip05 END, "
+            "author_lud16 = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.author_lud16 ELSE c.author_lud16 END, "
             "text = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.text ELSE c.text END, "
             "posted_at = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.posted_at ELSE c.posted_at END, "
             "is_reply = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.is_reply ELSE c.is_reply END, "
@@ -315,12 +340,16 @@ async def upsert_conversations(
             "signals = CASE WHEN EXCLUDED.score > c.score THEN EXCLUDED.signals ELSE c.signals END, "
             "score = GREATEST(c.score, EXCLUDED.score) "
             "RETURNING id::text AS id, (xmax = 0) AS inserted",
-            npub, r["query_text"], r["conversation_id"], r["tweet_id"],
+            npub, r["query_text"], r["conversation_id"], r.get("tweet_id"),
             r["author_id"], r["author_username"], r.get("author_followers"),
             r.get("author_location"), r["text"], r.get("posted_at"),
             int(r.get("reply_count") or 0), int(r.get("like_count") or 0),
             bool(r.get("is_reply")), bool(r.get("has_media")), int(r.get("score") or 0),
             json.dumps(list(r.get("signals") or [])),
+            r.get("channel") or "x",
+            r.get("native_id") or r.get("tweet_id"),
+            r.get("native_thread_id") or r.get("conversation_id"),
+            r.get("author_npub"), r.get("author_nip05"), r.get("author_lud16"),
         )
         if out and out.get("id"):
             lead_ids.append(str(out["id"]))
@@ -362,14 +391,20 @@ async def set_status(npub: str, row_id: str, status: str) -> dict[str, Any] | No
     )
 
 
-async def record_reply(npub: str, row_id: str, reply_tweet_id: str) -> dict[str, Any] | None:
-    """The patron replied through eXcalibur: remember X's id for the reply and
-    mark the lead engaged in the same statement."""
+async def record_reply(
+    npub: str, row_id: str, reply_tweet_id: str | None = None, *,
+    reply_native_id: str | None = None, reply_url: str | None = None,
+) -> dict[str, Any] | None:
+    """The patron replied through eXcalibur: remember the reply's native id
+    (X tweet id or Nostr event id) and mark the lead engaged in the same statement."""
+    native = reply_native_id or reply_tweet_id
     return await fetchrow(
-        f"UPDATE conversations SET reply_tweet_id = $3, replied_at = NOW(), "
-        f"status = 'engaged', status_at = NOW() "
+        f"UPDATE conversations SET reply_tweet_id = COALESCE($3, reply_tweet_id), "
+        f"reply_native_id = COALESCE($4, reply_native_id), "
+        f"reply_url = COALESCE($5, reply_url), "
+        f"replied_at = NOW(), status = 'engaged', status_at = NOW() "
         f"WHERE npub = $1 AND id = $2::uuid RETURNING {_LEAD_COLS}",
-        npub, row_id, reply_tweet_id,
+        npub, row_id, reply_tweet_id, native, reply_url,
     )
 
 

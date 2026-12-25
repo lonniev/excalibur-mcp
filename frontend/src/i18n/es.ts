@@ -484,6 +484,8 @@ const words: Translation = {
   // ── Leads page (src/components/ConversationsPage.tsx) ──
   "ui.conversationsPage.title": "Prospectos",
   "ui.conversationsPage.connectX": "Conectar X →",
+  "ui.conversationsPage.provisionAgentCta": "Aprovisionar agente Nostr →",
+  "ui.conversationsPage.provisionAgent": "Aprovisiona un agente Nostr antes de buscar prospectos en Nostr.",
   "ui.conversationsPage.dateFound": "Encontrado",
   "ui.conversationsPage.datePosted": "Publicado",
   "ui.conversationsPage.status.new": "nuevo",
@@ -503,7 +505,9 @@ const words: Translation = {
   // {{label}} is the search text the patron typed.
   "ui.conversationsPage.runLabel": "“{{label}}”",
   "ui.conversationsPage.adhocPlaceholder": "Búsqueda única, p. ej. (\"MCP server\" OR \"MCP tool\") (monetize OR billing)",
+  "ui.conversationsPage.adhocPlaceholderNostr": "Búsqueda única en Nostr, p. ej. #bitcoin lightning invoice",
   "ui.conversationsPage.adhocTitle": "Buscar en los últimos 7 días de X sin guardar la consulta",
+  "ui.conversationsPage.adhocTitleNostr": "Buscar notas públicas de Nostr sin guardar la consulta",
   "ui.conversationsPage.run": "Ejecutar",
   "ui.conversationsPage.allLeads": "Todos los prospectos",
   "ui.conversationsPage.searchPlaceholder": "Buscar texto o @usuario (regex)…",
@@ -532,6 +536,7 @@ const words: Translation = {
   // {{when}} is a date and time.
   "ui.conversationsPage.replied": "Respondido {{when}}",
   "ui.conversationsPage.openOnX": "Abrir en X",
+  "ui.conversationsPage.openOnNostr": "Abrir en Nostr",
 
   // ── Saved queries (src/components/ConversationQueriesPanel.tsx) ──
   "ui.conversationQueriesPanel.title": "Consultas guardadas",
@@ -547,6 +552,7 @@ const words: Translation = {
 
   // ── Reply box (src/components/ConversationReplyEditor.tsx) ──
   "ui.conversationReplyEditor.connectFirst": "Conecta tu cuenta de X antes de responder.",
+  "ui.conversationReplyEditor.provisionAgent": "Aprovisiona un agente Nostr antes de responder a un prospecto de Nostr.",
   "ui.conversationReplyEditor.failed": "No se pudo publicar la respuesta.",
   "ui.conversationReplyEditor.handedOff": "X solo nos deja responder por la API cuando el autor te ha mencionado, así que tus palabras te esperan en el editor de X. Toca Postear allí y luego confírmalo aquí.",
   "ui.conversationReplyEditor.openAgain": "Abrir X otra vez",
@@ -557,12 +563,14 @@ const words: Translation = {
   "ui.conversationReplyEditor.replyingTo": "Respondiendo a <handle/>",
   "ui.conversationReplyEditor.placeholder": "Tu respuesta, con tus propias palabras",
   "ui.conversationReplyEditor.postTitle": "Publicar la respuesta en X con tu cuenta (⌘↵)",
+  "ui.conversationReplyEditor.postTitleNostr": "Publicar la respuesta como tu agente Nostr (⌘↵)",
   "ui.conversationReplyEditor.post": "Publicar",
 
   // ── Saved query editor (src/components/ConversationQueryEditor.tsx) ──
   "ui.conversationQueryEditor.failed": "No se pudo guardar la consulta.",
   "ui.conversationQueryEditor.name": "Nombre",
   "ui.conversationQueryEditor.queryPlaceholder": "Cláusula de búsqueda de X con tus propias palabras, p. ej. (\"dinero sano\" OR mises) (recomienda OR \"qué debería leer\")",
+  "ui.conversationQueryEditor.queryPlaceholderNostr": "Palabras clave o hashtags de Nostr, p. ej. #lightning invoice OR wallet",
   // The X search operators stay as written.
   "ui.conversationQueryEditor.safeTitle": "Añadir -is:retweet lang:en",
   "ui.conversationQueryEditor.safe": "filtros seguros",
@@ -606,6 +614,10 @@ const words: Translation = {
   "lib.conversationsPresentation.signal.spam": "Parece promocional",
   "lib.conversationsPresentation.signal.reply": "Es una respuesta",
   "lib.conversationsPresentation.signal.aged": "Más antiguo: puntaje reducido",
+  "lib.conversationsPresentation.signal.topic": "Coincide con la consulta",
+  "lib.conversationsPresentation.signal.zaps": "Con zaps",
+  "lib.conversationsPresentation.signal.trust": "Perfil alcanzable",
+  "lib.conversationsPresentation.signal.bot": "Cuenta bot",
   "lib.conversationsPresentation.weight.need": "Hace una pregunta",
   "lib.conversationsPresentation.weight.needHint": "cómo hago, alguien sabe, busco…",
   "lib.conversationsPresentation.weight.replies": "Hilo activo",

@@ -16,6 +16,7 @@ PRIMARY_CHANNEL = CHANNEL_NOSTR
 # Rows written before the channel column existed are X.
 LEGACY_CHANNEL = CHANNEL_X
 PERFORMANCE_CHANNELS: tuple[str, ...] = (CHANNEL_NOSTR, CHANNEL_X, "all")
+LEAD_LIST_CHANNELS: tuple[str, ...] = (CHANNEL_NOSTR, CHANNEL_X, "all")
 
 
 def normalize_channel(value: str | None, *, default: str = LEGACY_CHANNEL) -> str:
@@ -34,6 +35,16 @@ def normalize_performance_channel(value: str | None, *, default: str = PRIMARY_C
     if not raw:
         return default
     if raw not in PERFORMANCE_CHANNELS:
+        raise ValueError("channel must be one of nostr, x, all")
+    return raw
+
+
+def normalize_lead_list_channel(value: str | None, *, default: str = "all") -> str:
+    """``nostr`` | ``x`` | ``all``. Blank uses ``default`` (stored leads stay visible)."""
+    raw = (value or "").strip().lower()
+    if not raw:
+        return default
+    if raw not in LEAD_LIST_CHANNELS:
         raise ValueError("channel must be one of nostr, x, all")
     return raw
 

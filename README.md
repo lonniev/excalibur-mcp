@@ -172,9 +172,9 @@ no longer wait on X: only a block that references `{{tweet_url}}` needs one.
 
 | Tool | Description |
 |------|-------------|
-| `find_conversations` | Search X for people asking questions you could answer; score and store them as leads |
-| `list_conversations` | Page through your stored leads (free) |
-| `reply_to_conversation` | Post your reply into a lead's thread on X and mark the lead engaged |
+| `find_conversations` | Search Nostr (default, `read` fare) or X (`channel="x"`, `heavy` fare) for people asking questions you could answer; score and store them as leads |
+| `list_conversations` | Page through your stored leads (free; `channel` defaults to `all`) |
+| `reply_to_conversation` | Post your reply into a lead's thread (Nostr agent note or X) and mark the lead engaged |
 | `set_conversation_status` | Mark a lead new, seen, engaged or dismissed (free) |
 | `list_conversation_queries` | List your saved conversation queries (free) |
 | `save_conversation_query` | Create or update a saved conversation query (free) |

@@ -86,7 +86,7 @@ async def test_list_conversations_filters_are_parameterised():
     assert "r.query_id = $2::uuid" in q and "h.lead_id = c.id" in q
     assert "status = ANY($3::text[])" in q
     assert "score >= $4" in q
-    assert "(text ~* $5 OR author_username ~* $5)" in q
+    assert "(text ~* $5 OR author_username ~* $5" in q
     assert "posted_at >= $6::date" in q
     assert "posted_at < $7::timestamptz" in q
     assert args[:7] == (NPUB, QID, ["new", "seen"], 50, "mcp", "2026-10-01", "2026-10-04T00:00:00Z")
@@ -122,14 +122,15 @@ async def test_upsert_aliases_table_never_sets_status_and_counts():
     q, args = cap.calls[0]
     assert q.startswith("INSERT INTO conversations AS c ")
     assert "conversations." not in q
-    assert "ON CONFLICT (npub, conversation_id) DO UPDATE SET" in q
+    assert "ON CONFLICT (npub, channel, conversation_id) DO UPDATE SET" in q
     set_clause = q.split("DO UPDATE SET", 1)[1]
     assert "status" not in set_clause
     assert "GREATEST(c.score, EXCLUDED.score)" in set_clause
     assert "query_id" not in q
     assert "RETURNING id::text AS id, (xmax = 0) AS inserted" in q
     assert args[0] == NPUB and args[1] == "mcp" and args[2] == "c1"
-    assert args[-1] == json.dumps(["need"])
+    assert json.dumps(["need"]) in args
+    assert "x" in args
 
 
 @pytest.mark.asyncio
@@ -229,7 +230,7 @@ async def test_query_crud_scoped_and_query_change_resets_since_id():
         await db.list_queries(NPUB)
         await db.get_query(NPUB, QID)
         await db.find_query_by_name(NPUB, "Mine")
-        await db.create_query(NPUB, name="n", query="q", weights={"need": 1}, safe_defaults=True)
+        await db.create_query(NPUB, name="n", query="q", weights={"need": 1}, safe_defaults=True, channel="x")
         await db.update_query(NPUB, QID, query="new q")
         await db.update_query(NPUB, QID, weights={})
         await db.mark_query_run(NPUB, QID, since_id="99", posts_read=12)
@@ -255,6 +256,7 @@ async def test_record_reply_sets_engaged_and_reply_in_one_statement():
     with p1, p2, p3:
         await db.record_reply(NPUB, RID, "999")
     q, args = cap.calls[0]
-    assert q.startswith("UPDATE conversations SET reply_tweet_id = $3, replied_at = NOW(), status = 'engaged'")
+    assert q.startswith("UPDATE conversations SET reply_tweet_id = COALESCE($3, reply_tweet_id)")
+    assert "status = 'engaged'" in q
     assert "WHERE npub = $1 AND id = $2::uuid" in q
-    assert args == (NPUB, RID, "999")
+    assert args == (NPUB, RID, "999", "999", None)
