@@ -39,7 +39,12 @@ const BADGE_STYLES = {
   blocked: "text-red-600 dark:text-red-400",
 } as const;
 
-export default function XConnectPanel() {
+export default function XConnectPanel({ embedded = false, onChanged }: {
+  /** Inside a Channels card: drop the outer card frame and the repeated title. */
+  embedded?: boolean;
+  /** Called after the connection is re-read, so a parent card can refresh its pill. */
+  onChanged?: () => void;
+} = {}) {
   const t = useT();
   const [stage, setStage] = useState<Stage>("loading");
   const [authorizeUrl, setAuthorizeUrl] = useState("");
@@ -57,6 +62,7 @@ export default function XConnectPanel() {
     if (r.kind === "connected") {
       setExpiresInSec(r.oauth.access_token_expires_in_seconds ?? null);
       setStage("connected");
+      onChanged?.();
       try {
         const p = await ensureXProfile(getStoredNpub());
         if (mounted.current && p?.username) setHandle(`@${p.username}`);
@@ -68,6 +74,7 @@ export default function XConnectPanel() {
 
     if (r.kind === "disconnected") {
       setStage((s) => (s === "authorizing" ? "authorizing" : "disconnected"));
+      onChanged?.();
       return;
     }
 
@@ -154,10 +161,10 @@ export default function XConnectPanel() {
       : CheckCircle2;
 
   return (
-    <div className={`${card} p-5`}>
+    <div className={embedded ? "" : `${card} p-5`}>
       <div className="mb-1 flex items-center gap-2">
-        <AtSign className="h-4 w-4 text-amber-500" />
-        <span className="text-sm font-medium">{t("ui.xConnectPanel.title")}</span>
+        {!embedded && <AtSign className="h-4 w-4 text-amber-500" />}
+        {!embedded && <span className="text-sm font-medium">{t("ui.xConnectPanel.title")}</span>}
         {connectedView && (
           <span
             className={`ml-auto inline-flex items-center gap-1 text-xs ${BADGE_STYLES[connectedView.level]}`}

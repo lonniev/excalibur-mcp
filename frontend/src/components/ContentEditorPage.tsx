@@ -39,7 +39,7 @@ const EMOJI_GROUPS: { label: MessageKey; emojis: string[] }[] = [
   { label: "ui.contentEditorPage.emoji.money", emojis: ["₿", "💰", "💸", "💵", "💴", "💶", "💷", "🪙", "💳", "📈", "📉", "📊", "💹", "🧾", "🏦", "⚖️", "🤑", "💲", "🏧", "💎"] },
 ];
 import {
-  createPost, deletePost, getPost, getSnippet, getVoice, listPosts, postNostrMessage, postTweet, refinePostRegion,
+  createPost, deletePost, getPost, getSnippet, getVoice, listPosts, postNostrMessage, postTweet, publishNostrPost, refinePostRegion,
   resolveDynamicBlock, saveSnippet, saveVoice, updatePost,
   OAUTH_NEEDED_CODES, type PostRow, type PostSummary, type Recurrence,
 } from "../lib/mcp";
@@ -52,6 +52,19 @@ import {
 import {
   clearDraft, draftIsUnsaved, readDraft, saveError, writeDraft, type LocalDraft,
 } from "../lib/postDraft";
+import ChannelPicker, { type ChannelOutcome } from "./ChannelPicker";
+import { useChannelStatuses } from "../lib/channelStatus";
+import {
+  channelsFromDoc,
+  initialChannels,
+  loadDefaultChannels,
+  nostrLink,
+  nostrOptionsFromDoc,
+  shortenKey,
+  withChannels,
+  type ChannelSelection,
+  type NostrOptions,
+} from "../lib/channels";
 import ReadinessBadge from "./ReadinessBadge";
 import { archivePrompt, nextSweepSlot, type Flip } from "../lib/readiness";
 
@@ -176,6 +189,17 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
   const [peekUrl, setPeekUrl] = useState<string | null>(null);
   // Connected X identity for the tweet-card preview (cached, revalidated on open).
   const [xProfile, setXProfile] = useState<XProfile | null>(() => (npub ? cachedXProfile(npub) : null));
+  // Which channels this post goes to (doc.channels) and how it looks on Nostr
+  // (doc.nostr). Null selection = not decided yet (a new post waits for the
+  // channel statuses so the patron's default can apply).
+  const channelStatus = useChannelStatuses(npub);
+  const [channels, setChannels] = useState<ChannelSelection | null>(null);
+  const [nostrOpts, setNostrOpts] = useState<NostrOptions>({ kind: 1 });
+  const [outcomes, setOutcomes] = useState<ChannelOutcome[]>([]);
+  // Channels already published in this editing session, so a retry after a
+  // partial failure never posts the same thing twice.
+  const published = useRef<Partial<Record<"x" | "nostr", ChannelOutcome>>>({});
+  const publishedTweetUrl = useRef<string>("");
 
   // ── prev/next navigation (swipe + chevrons) ───────────────────────────────
   // Sibling posts in the Posts-table ordering let the editor swipe/step to the
@@ -192,9 +216,10 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
   // prefs, not post content, so they're excluded from the signature.
   const baseline = useRef<string | null>(null);
   const sigOf = useCallback(
-    (blks: Block[], pub: string, fq: Freq, iv: number, cz: string, ttl: string) =>
-      JSON.stringify([serializeBlocks(blks), pub, fq, iv, cz, ttl.trim()]),
-    [],
+    (blks: Block[], pub: string, fq: Freq, iv: number, cz: string, ttl: string, ch: ChannelSelection | null = channels, no: NostrOptions = nostrOpts) =>
+      JSON.stringify([serializeBlocks(blks), pub, fq, iv, cz, ttl.trim(), ch, no]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [channels, nostrOpts],
   );
   // Full PostRow cache keyed by post_id. The adjacent posts are prefetched so a
   // step lands instantly with no fetch wait; an entry is dropped on save so a
@@ -211,6 +236,12 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     const cz = row.cease_at ? isoToDatetimeLocalValue(row.cease_at, timeZone) : "";
     const ttl = row.title ?? "";
     setBlocks(loaded);
+    const loadedChannels = channelsFromDoc(row.doc) ?? { x: true, nostr: false };
+    const loadedNostr = nostrOptionsFromDoc(row.doc);
+    setChannels(loadedChannels);
+    setNostrOpts(loadedNostr);
+    setOutcomes([]);
+    published.current = {};
     setPublishAt(pub);
     setFreq(fq);
     setIntervalN(iv);
@@ -220,14 +251,32 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     setLoadedStatus(row.status ?? "draft");
     setWanted(null);
     setTemplateId(row.template_id ?? null);
-    baseline.current = sigOf(loaded, pub, fq, iv, cz, ttl);
+    baseline.current = sigOf(loaded, pub, fq, iv, cz, ttl, loadedChannels, loadedNostr);
   }, [sigOf, timeZone]);
+
+  // A new post takes the patron's default channels once the statuses are known.
+  const statusesSettled = channelStatus.statuses.nostr.state !== "loading" && channelStatus.statuses.x.state !== "loading";
+  useEffect(() => {
+    if (isSnippet || !isNew || channels !== null || !statusesSettled) return;
+    const next = initialChannels({ isNew: true, doc: null, saved: loadDefaultChannels(npub), statuses: channelStatus.statuses });
+    // Applying the default is not an edit: carry an untouched baseline along.
+    if (baseline.current === sigOf(blocks, publishAt, freq, interval, ceaseAt, title)) {
+      baseline.current = sigOf(blocks, publishAt, freq, interval, ceaseAt, title, next, nostrOpts);
+    }
+    setChannels(next);
+  }, [isSnippet, isNew, channels, statusesSettled, npub, channelStatus.statuses]);
+  // Until decided, show the Nostr-first default rather than nothing.
+  const activeChannels: ChannelSelection = channels ?? { x: false, nostr: true };
 
   // ── load ────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (isNew) {
       const init: Block[] = [{ id: uid(), text: "", flags: [] }];
       setBlocks(init);
+      setChannels(null);
+      setNostrOpts({ kind: 1 });
+      setOutcomes([]);
+      published.current = {};
       baseline.current = sigOf(init, "", "none", 1, "", "");
       // A leftover autosave for a never-saved compose means the last attempt to
       // create it didn't land — offer it back rather than starting blank.
@@ -416,6 +465,14 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     [blocks, publishAt, freq, interval, ceaseAt, title, wanted, sigOf],
   );
 
+  // The doc as saved: blocks plus, for posts, doc.channels and doc.nostr.
+  const buildDoc = useCallback(
+    (blks: Block[] = blocks) =>
+      isSnippet ? serializeBlocks(blks) : withChannels(serializeBlocks(blks), activeChannels, nostrOpts),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [blocks, isSnippet, channels, nostrOpts],
+  );
+
   // Mirror the working post to device-local storage as the author edits — but
   // only once it diverges from the loaded copy (`dirty`), so a fresh load never
   // clobbers a genuinely-unsaved draft before the restore banner can offer it.
@@ -424,10 +481,10 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     if (isSnippet || loading || !dirty) return;
     const key = id ?? "new";
     const t = window.setTimeout(() => {
-      writeDraft(key, { doc: serializeBlocks(blocks), title, publishAt, freq, interval, ceaseAt });
+      writeDraft(key, { doc: buildDoc(), title, publishAt, freq, interval, ceaseAt });
     }, 800);
     return () => window.clearTimeout(t);
-  }, [isSnippet, loading, dirty, id, blocks, title, publishAt, freq, interval, ceaseAt]);
+  }, [isSnippet, loading, dirty, id, blocks, title, publishAt, freq, interval, ceaseAt, buildDoc]);
   const curIndex = useMemo(
     () => (isNew ? -1 : neighbors.findIndex((p) => p.post_id === id)),
     [neighbors, id, isNew],
@@ -849,6 +906,9 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
   // as the dirty baseline, so the restored work reads as clearly unsaved.
   const restoreDraft = useCallback((d: LocalDraft) => {
     setBlocks(parsePostDoc(d.doc));
+    const dc = channelsFromDoc(d.doc);
+    if (dc) setChannels(dc);
+    setNostrOpts(nostrOptionsFromDoc(d.doc));
     setTitle(d.title ?? "");
     setPublishAt(d.publishAt ?? "");
     setFreq((d.freq as Freq) ?? "none");
@@ -883,7 +943,7 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     if (inQueue && !publishAt) { setError(t("ui.contentEditorPage.setPublishTime")); setTab("schedule"); return; }
     setSaving(true);
     setError(null);
-    const docPayload = serializeBlocks(blocks);
+    const docPayload = buildDoc();
     // #367 — datetime-local wall values are in the patron zone; convert to UTC ISO.
     const publishIso = publishAt ? datetimeLocalValueToIso(publishAt, timeZone) ?? undefined : undefined;
     const recurrence: Recurrence | undefined =
@@ -968,7 +1028,7 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
   // optional); a snippet copy needs a name. Lands in the new item's editor.
   async function saveAsCopy() {
     if (!composed.trim()) { setError(t("ui.contentEditorPage.writeFirst")); return; }
-    const docPayload = serializeBlocks(blocks);
+    const docPayload = buildDoc();
     if (isSnippet) {
       const newName = window.prompt(t("ui.contentEditorPage.saveAsSnippetPrompt"), t("ui.contentEditorPage.copyName", { name: name.trim() || t("ui.contentEditorPage.defaultSnippetName") }));
       if (newName === null) return; // cancelled
@@ -1057,10 +1117,13 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     return { text: rendered.filter(Boolean).join("\n\n").trim() };
   }
 
-  // Post to X now (paid), then save the post as sent so it lands in the list.
+  // Post now (paid) to every channel turned on, then save the post as sent.
+  // X is called only when X is on; a Nostr-only post needs no X account.
   async function handlePostNow() {
     debugPush("info", `Post It clicked (${composed.trim().length} chars)`);
     if (!composed.trim()) { setError(t("ui.contentEditorPage.writeFirst")); return; }
+    const sel = activeChannels;
+    if (!sel.x && !sel.nostr) { setError(t("ui.channelPicker.pickOne")); return; }
     setSaving(true);
     setError(null);
     setNeedsXConnect(false);
@@ -1068,13 +1131,12 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
       // Long dynamic blocks (LLM + web search) resolve slowly — don't hold the
       // editor hostage. If any dynamic block's budget exceeds ~30s, defer to the
       // scheduler: save the post UNRESOLVED, due in ~10s, and hand control back.
-      // The cron worker resolves the blocks server-side (each with its own
-      // runtime budget, which rides in the saved doc) and posts.
+      // The cron worker resolves the blocks server-side and posts to doc.channels.
       const dynamicBudgets = blocks.filter((b) => b.dynamic).map((b) => b.runtimeLimit ?? 210);
       const maxBudget = dynamicBudgets.length ? Math.max(...dynamicBudgets) : 0;
       if (maxBudget > 30) {
         const publishIso = new Date(Date.now() + 10_000).toISOString();
-        const docPayload = serializeBlocks(blocks);
+        const docPayload = buildDoc();
         const saved = isNew
           ? await createPost({
               doc: docPayload, textCache: composed, status: "scheduled",
@@ -1104,71 +1166,139 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
       const { text: finalText, error: buildErr } = await buildFinalText();
       if (buildErr) { setError(buildErr); return; }
       if (!finalText.trim()) { setError(t("ui.contentEditorPage.nothingAfterResolve")); return; }
-      const r = await postTweet(finalText);
-      if (r.error || r.success === false) {
-        if (r.error_code && OAUTH_NEEDED_CODES.has(r.error_code)) {
-          debugPush("info", `post_tweet needs X connect (${r.error_code})`);
-          setNeedsXConnect(true);
-          setError(t("ui.contentEditorPage.connectXFirst"));
+
+      const results: ChannelOutcome[] = [];
+      let tweetUrl = publishedTweetUrl.current;
+      let xNeedsConnect = false;
+
+      if (sel.x) {
+        const prior = published.current.x;
+        if (prior?.ok) {
+          results.push(prior);
         } else {
-          setError(r.message || r.error || t("ui.contentEditorPage.postFailed"));
-        }
-        return;
-      }
-      const tweetUrl = r.tweet_url ?? "";
-      // Companion Nostr notes fire only after the tweet succeeds AND we have a URL.
-      // A relay miss is a soft hint — it never flips the "Posted" state. Save the
-      // post row with the authored doc: {{tweet_url}} stays unsubstituted, same
-      // way a dynamic block keeps its prompt while text_cache holds the resolved text.
-      let nostrHint = "";
-      if (tweetUrl) {
-        const nostrBlocks = blocks.filter((b) => b.nostr && b.text.trim());
-        for (const nb of nostrBlocks) {
-          try {
-            const note = await postNostrMessage(withTweetUrl(nb.text, tweetUrl));
-            if (note.error || note.success === false) {
-              const why = note.message || note.error || note.error_code || t("ui.contentEditorPage.relayRejected");
-              debugPush("error", `post_nostr_message failed: ${why}`);
-              nostrHint = nostrHint || t("ui.contentEditorPage.nostrDidntLand", { why });
-            } else {
-              debugPush("info", `post_nostr_message ok → ${note.event_id || note.note_id || "ok"}`);
+          const r = await postTweet(finalText);
+          if (r.error || r.success === false) {
+            const why = r.message || r.error || t("ui.contentEditorPage.postFailed");
+            if (r.error_code && OAUTH_NEEDED_CODES.has(r.error_code)) {
+              debugPush("info", `post_tweet needs X connect (${r.error_code})`);
+              xNeedsConnect = true;
             }
-          } catch (e) {
-            const why = (e as Error).message;
-            debugPush("error", `post_nostr_message threw: ${why}`);
-            nostrHint = nostrHint || t("ui.contentEditorPage.nostrDidntLand", { why });
+            results.push({ id: "x", ok: false, label: t("ui.channelPicker.failed"), detail: why });
+          } else {
+            tweetUrl = r.tweet_url ?? "";
+            publishedTweetUrl.current = tweetUrl;
+            const out: ChannelOutcome = {
+              id: "x", ok: true, href: tweetUrl || undefined,
+              label: tweetUrl ? t("ui.channelPicker.viewTweet") : t("ui.channelPicker.published"),
+            };
+            published.current.x = out;
+            results.push(out);
+            // Legacy companion notes: an older post may still carry nostr blocks.
+            // They follow the tweet as before (post_nostr_message).
+            if (tweetUrl) {
+              for (const nb of blocks.filter((b) => b.nostr && b.text.trim())) {
+                try {
+                  const note = await postNostrMessage(withTweetUrl(nb.text, tweetUrl));
+                  if (note.error || note.success === false) {
+                    const why = note.message || note.error || note.error_code || t("ui.contentEditorPage.relayRejected");
+                    debugPush("error", `post_nostr_message failed: ${why}`);
+                  }
+                } catch (e) {
+                  debugPush("error", `post_nostr_message threw: ${(e as Error).message}`);
+                }
+              }
+            }
           }
         }
       }
-      const docPayload = serializeBlocks(blocks);
-      // The tweet is live; now record it as Sent. A soft-fail here (the tool's
-      // catch_errors returns {success:false,…} rather than throwing) was
-      // previously swallowed — a new post got only a quiet hint and an existing
-      // post's result was ignored outright — so the row silently stayed a draft
-      // while the UI said "Posted." Surface it loudly and log it instead.
+
+      if (sel.nostr) {
+        const prior = published.current.nostr;
+        if (prior?.ok) {
+          results.push(prior);
+        } else {
+          try {
+            const o = nostrOpts;
+            const r = await publishNostrPost({
+              content: finalText,
+              kind: o.kind,
+              title: o.kind === 30023 ? o.title : undefined,
+              summary: o.summary,
+              teaser: o.kind === 30023 ? o.teaser : undefined,
+              hashtags: o.hashtags,
+              imageUrl: o.image,
+              canonicalUrl: o.canonical_url,
+              identifier: o.kind === 30023 ? o.d : undefined,
+            });
+            if (r.error || r.success === false) {
+              const why = r.error_code === "nostr_agent_unprovisioned"
+                ? t("ui.channelPicker.nostrUnprovisioned")
+                : r.message || r.error || t("ui.channelPicker.failed");
+              debugPush("error", `publish_nostr_post failed: ${why}`);
+              results.push({ id: "nostr", ok: false, label: t("ui.channelPicker.failed"), detail: why });
+            } else {
+              const pointer = r.naddr || r.nevent || "";
+              const out: ChannelOutcome = {
+                id: "nostr", ok: true,
+                href: pointer ? nostrLink(pointer) : undefined,
+                label: pointer ? shortenKey(pointer, 12, 6) : t("ui.channelPicker.published"),
+              };
+              published.current.nostr = out;
+              results.push(out);
+              debugPush("info", `publish_nostr_post ok → ${r.event_id ?? pointer}`);
+            }
+          } catch (e) {
+            results.push({ id: "nostr", ok: false, label: t("ui.channelPicker.failed"), detail: (e as Error).message });
+          }
+        }
+      }
+
+      setOutcomes(results);
+      const allOk = results.length > 0 && results.every((o) => o.ok);
+      if (!allOk) {
+        if (xNeedsConnect) {
+          setNeedsXConnect(true);
+          setError(t("ui.contentEditorPage.connectXFirst"));
+        } else {
+          const failed = results.filter((o) => !o.ok).map((o) => o.detail).filter(Boolean).join(" · ");
+          setError(failed || t("ui.contentEditorPage.postFailed"));
+        }
+        // Something may have gone out: keep it, but don't call the post sent
+        // until every chosen channel has landed. A retry skips channels
+        // already published.
+        return;
+      }
+
+      const docPayload = buildDoc();
+      // Every chosen channel is live; now record the post as Sent.
       const saved = isNew
         ? await createPost({
             doc: docPayload, textCache: finalText, status: "sent",
-            clientReqId: createReqId.current, tweetUrl, title: title.trim() || undefined,
+            clientReqId: createReqId.current, tweetUrl: sel.x ? tweetUrl : undefined, title: title.trim() || undefined,
           })
         : await updatePost({
-            postId: id!, patch: { doc: docPayload, status: "sent", tweet_url: tweetUrl, title: title.trim() },
+            postId: id!,
+            patch: { doc: docPayload, status: "sent", ...(sel.x && tweetUrl ? { tweet_url: tweetUrl } : {}), title: title.trim() },
             textCache: finalText, clientReqId: uid(),
           });
-      // Always surface the live tweet, even if recording it as Sent failed.
-      setTweetUrl(tweetUrl);
-      setPostedUrl(tweetUrl);
+      if (sel.x) {
+        setTweetUrl(tweetUrl);
+        setPostedUrl(tweetUrl);
+      }
       if (!saved.post_id || saved.success === false || saved.error) {
         const why = saved.error_code || saved.error || saved.message || t("ui.contentEditorPage.unknownError");
         debugPush("error", `${isNew ? "create_post" : "update_post"} after send failed: ${why}`);
         setError(t("ui.contentEditorPage.recordSentFailed", { why }));
         return;
       }
-      setHint(nostrHint || t("ui.contentEditorPage.postedToX"));
+      setHint(sel.x && sel.nostr
+        ? t("ui.channelPicker.postedBoth")
+        : sel.nostr ? t("ui.channelPicker.postedNostr") : t("ui.contentEditorPage.postedToX"));
       setLoadedStatus("sent");
       baseline.current = sigOf(blocks, publishAt, freq, interval, ceaseAt, title);
       clearDraft(id ?? "new");
       if (id) postCache.current.delete(id); // sent status differs from any cached row
+      if (isNew && saved.post_id && !sel.x) nav(`/post/${saved.post_id}`, { replace: true });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1457,6 +1587,16 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
               )}
             </div>
 
+            {!isSnippet && (
+              <ChannelPicker
+                selection={activeChannels}
+                onChange={(next) => { setChannels(next); setOutcomes([]); }}
+                statuses={channelStatus.statuses}
+                nostr={nostrOpts}
+                onNostrChange={setNostrOpts}
+                outcomes={outcomes}
+              />
+            )}
             <div className={`rounded-2xl bg-white p-4 text-zinc-900 shadow-2xl transition-all ${preview ? "ring-1 ring-zinc-700" : "ring-2 ring-amber-400"}`}>
               <div className="flex gap-3">
                 <Avatar value={cardAvatar} size={44} className="flex-none" />
@@ -1590,7 +1730,7 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
                 <span>{error}</span>
                 {needsXConnect && (
                   <button
-                    onClick={() => nav("/profile")}
+                    onClick={() => nav("/channels")}
                     className="ml-auto rounded-sm bg-amber-400 px-2.5 py-1 font-medium text-zinc-950 hover:bg-amber-300"
                   >
                     {t("ui.contentEditorPage.connectX")}
@@ -1843,6 +1983,7 @@ function BlockView({
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-sky-700">
               <Share className="h-3 w-3" /> {t("ui.contentEditorPage.nostrHeader")}
+              <span className="rounded-full bg-zinc-200 px-1.5 py-0.5 text-[9px] text-zinc-600">{t("ui.channelPicker.legacy")}</span>
             </span>
             <button
               onClick={onToggleNostr}
@@ -1984,7 +2125,6 @@ function BlockView({
       <div className="flex flex-wrap items-center gap-0.5 border-t border-zinc-100 pt-1">
         <button onClick={onEdit} title={t("ui.contentEditorPage.editText")} className={tBtn}><Pencil className="h-4 w-4" /> {t("ui.contentEditorPage.edit")}</button>
         <button onClick={onToggleDynamic} title={t("ui.contentEditorPage.makeDynamicTitle")} className={`${tBtn} hover:text-violet-600`}><Wand2 className="h-4 w-4" /> {t("ui.contentEditorPage.dynamic")}</button>
-        <button onClick={onToggleNostr} title={t("ui.contentEditorPage.makeNostrTitle")} className={`${tBtn} hover:text-sky-600`}><Share className="h-4 w-4" /> {t("ui.contentEditorPage.nostr")}</button>
         <button onClick={onFlagBlock} title={t("ui.contentEditorPage.flagBlockTitle")} className={`${tBtn} hover:text-amber-600`}><Flag className="h-4 w-4" /> {t("ui.contentEditorPage.flag")}</button>
         {canDelete && <button onClick={onDelete} title={t("ui.contentEditorPage.deleteBlock")} className={`${tBtn} hover:text-rose-600`}><Trash2 className="h-4 w-4" /> {t("ui.contentEditorPage.delete")}</button>}
         <span className="flex-1" />
