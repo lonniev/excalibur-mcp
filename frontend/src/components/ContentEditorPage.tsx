@@ -59,6 +59,7 @@ import {
   initialChannels,
   loadDefaultChannels,
   nostrLink,
+  nostrPostUrl,
   nostrOptionsFromDoc,
   shortenKey,
   withChannels,
@@ -184,6 +185,7 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
   // The tweet URL of a post that has already gone out — hydrated on load and on
   // a fresh Post-now — so a Sent post always shows its actual X link.
   const [tweetUrl, setTweetUrl] = useState<string | null>(null);
+  const [nostrUrl, setNostrUrl] = useState<string | null>(null);
   // Peek at the posted tweet in a modal (no navigation), distinct from postedUrl
   // (the post-now flow whose modal returns to the list on close).
   const [peekUrl, setPeekUrl] = useState<string | null>(null);
@@ -256,6 +258,7 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
     setCeaseAt(cz);
     setTitle(ttl);
     setTweetUrl(row.tweet_url ?? null);
+    setNostrUrl(nostrPostUrl(row) || null);
     setLoadedStatus(row.status ?? "draft");
     setWanted(null);
     setTemplateId(row.template_id ?? null);
@@ -1253,6 +1256,7 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
               };
               published.current.nostr = out;
               results.push(out);
+              if (pointer) setNostrUrl(nostrLink(pointer));
               debugPush("info", `publish_nostr_post ok → ${r.event_id ?? pointer}`);
             }
           } catch (e) {
@@ -1522,6 +1526,20 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
           >
             {tweetUrl} <Eye className="h-3.5 w-3.5 shrink-0" />
           </button>
+        </div>
+      )}
+      {!isSnippet && nostrUrl && (
+        <div className="flex items-center gap-2 border-b border-zinc-800 bg-violet-500/10 px-5 py-2 text-sm">
+          <Check className="h-4 w-4 shrink-0 text-violet-300" />
+          <span className="text-violet-300">{t("ui.contentEditorPage.postedToNostrLabel")}</span>
+          <a
+            href={nostrUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 truncate font-mono text-xs text-violet-200 hover:underline"
+          >
+            {t("ui.contentEditorPage.openOnNostr")}
+          </a>
         </div>
       )}
 

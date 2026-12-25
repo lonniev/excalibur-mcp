@@ -113,6 +113,8 @@ const words: Translation = {
   "ui.contentEditorPage.restore": "Recuperar",
   "ui.contentEditorPage.discard": "Descartar",
   "ui.contentEditorPage.postedToXLabel": "Publicado en X:",
+  "ui.contentEditorPage.postedToNostrLabel": "Publicado en Nostr:",
+  "ui.contentEditorPage.openOnNostr": "Abrir en Nostr",
   "ui.contentEditorPage.peekAt": "Echar un vistazo a {{url}}",
   "ui.contentEditorPage.publishedRecord": "↻ Este es un registro publicado. Para cambiar las próximas publicaciones, edita la plantilla recurrente.",
   "ui.contentEditorPage.editTemplate": "Editar la plantilla →",
@@ -318,6 +320,8 @@ const words: Translation = {
   "ui.postsPage.fromSeries": "de una serie",
   "ui.postsPage.fromSeriesTitle": "Este es un registro publicado. Abre la plantilla recurrente de la que salió.",
   "ui.postsPage.peekTitle": "Echar un vistazo al tuit publicado ({{at}})",
+  "ui.postsPage.peekNostrTitle": "Abrir la nota publicada en Nostr ({{at}})",
+  "ui.postsPage.openOnNostr": "Abrir en Nostr",
   "ui.postsPage.postedAtTitle": "Publicado en X el {{at}}",
   "ui.postsPage.duplicateTitle": "Duplicar: abre una copia en borrador editable de esta publicación (sin programar)",
   "ui.postsPage.repostTitle": "Repostear en X ahora",
@@ -404,6 +408,8 @@ const words: Translation = {
   "ui.performancePage.trendStarted": "El registro empezó el {{date}}. La línea aparece cuando hay 2 o más días registrados.",
   "ui.performancePage.trendEmpty": "Aún no hay nada registrado en este rango.",
   "ui.performancePage.trendPoint": "{{date}} · {{value}}",
+  "ui.performancePage.openOnNostr": "Abrir en Nostr",
+  "ui.performancePage.openOnX": "Abrir en X",
   // Performance table columns (lib/performanceTable): short must stay a tight token, at most 8 characters
   "lib.performanceTable.postedShort": "Enviada",
   "lib.performanceTable.postedFull": "Publicada",
@@ -542,6 +548,7 @@ const words: Translation = {
   "ui.conversationsPage.from": "De <sources/>",
   // {{when}} is a date and time.
   "ui.conversationsPage.replied": "Respondido {{when}}",
+  "ui.conversationsPage.repliedOnNostr": "Respondido {{when}} — abrir en Nostr",
   "ui.conversationsPage.openOnX": "Abrir en X",
   "ui.conversationsPage.openOnNostr": "Abrir en Nostr",
 
@@ -831,6 +838,8 @@ const words: Translation = {
   "ui.calendarPage.count.paused_one": "{{count}} en pausa",
   "ui.calendarPage.count.paused_many": "{{count}} en pausa",
   "ui.calendarPage.count.paused_other": "{{count}} en pausa",
+  "ui.calendarPage.openOnNostr": "Abrir en Nostr",
+  "ui.calendarPage.openOnX": "Abrir en X",
   "ui.nav.posts": "Publicaciones",
   "ui.nav.snippets": "Fragmentos",
   "ui.nav.compose": "Redactar",

@@ -274,5 +274,24 @@ export function shortenKey(key: string, head = 10, tail = 6): string {
 
 /** A link a person can open for a Nostr event pointer. */
 export function nostrLink(pointer: string): string {
-  return `https://njump.me/${pointer}`;
+  const raw = pointer.trim();
+  if (!raw) return "";
+  if (raw.startsWith("https://njump.me/")) return raw;
+  return `https://njump.me/${raw.replace(/^\/+/, "")}`;
+}
+
+/** Public Nostr page for a sent post: article naddr first, else the event id. */
+export function nostrPostUrl(row: {
+  nostr_naddr?: string | null;
+  nostr_event_id?: string | null;
+  native_id?: string | null;
+}): string {
+  const pointer = String(row.nostr_naddr || row.nostr_event_id || row.native_id || "").trim();
+  return pointer ? nostrLink(pointer) : "";
+}
+
+/** Public X status URL from a stored tweet id. */
+export function xStatusUrl(tweetId: string | null | undefined): string {
+  const id = String(tweetId || "").trim();
+  return id ? `https://x.com/i/status/${id}` : "";
 }

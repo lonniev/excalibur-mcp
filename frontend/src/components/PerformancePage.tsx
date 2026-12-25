@@ -29,6 +29,8 @@ import {
 import {
   formatLinkClicks,
   nextPerfSort,
+  performanceOpenLabel,
+  performanceOpenUrl,
   perfSortColumn,
   sortPerformancePosts,
   type PerfSortDir,
@@ -914,6 +916,16 @@ export default function PerformancePage() {
                         >
                           {postLabel(p)}
                         </Link>
+                        {performanceOpenUrl(p) && (
+                          <a
+                            href={performanceOpenUrl(p)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-amber-600 hover:underline dark:text-amber-400"
+                          >
+                            {t(performanceOpenLabel(p))}
+                          </a>
+                        )}
                       </td>
                       <td
                         className="px-2 py-2.5 text-[11px] tabular-nums text-stone-500 dark:text-zinc-400 whitespace-nowrap"

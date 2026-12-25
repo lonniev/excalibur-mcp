@@ -111,6 +111,8 @@ const words: Translation = {
   "ui.contentEditorPage.restore": "वापस लाओ",
   "ui.contentEditorPage.discard": "छोड़ दो",
   "ui.contentEditorPage.postedToXLabel": "X पर पोस्ट हुआ:",
+  "ui.contentEditorPage.postedToNostrLabel": "Nostr पर पोस्ट हुआ:",
+  "ui.contentEditorPage.openOnNostr": "Nostr पर खोलें",
   "ui.contentEditorPage.peekAt": "{{url}} देखो",
   "ui.contentEditorPage.publishedRecord": "↻ यह पब्लिश हो चुका रिकॉर्ड है। आगे की पोस्टिंग बदलने के लिए दोहराने वाला टेम्पलेट एडिट करो।",
   "ui.contentEditorPage.editTemplate": "टेम्पलेट एडिट करो →",
@@ -313,6 +315,8 @@ const words: Translation = {
   "ui.postsPage.fromSeries": "सीरीज़ से",
   "ui.postsPage.fromSeriesTitle": "यह पब्लिश हो चुका रिकॉर्ड है। जिस दोहराने वाले टेम्पलेट से यह गई, उसे खोलो।",
   "ui.postsPage.peekTitle": "पोस्ट हुआ ट्वीट देखो ({{at}})",
+  "ui.postsPage.peekNostrTitle": "पोस्ट हुआ नोट Nostr पर खोलें ({{at}})",
+  "ui.postsPage.openOnNostr": "Nostr पर खोलें",
   "ui.postsPage.postedAtTitle": "{{at}} पर X पर पोस्ट हुई",
   "ui.postsPage.duplicateTitle": "कॉपी बनाओ — इस पोस्ट की एडिट होने वाली ड्राफ़्ट कॉपी खोलो (बिना शेड्यूल)",
   "ui.postsPage.repostTitle": "अभी X पर रीपोस्ट करो",
@@ -399,6 +403,8 @@ const words: Translation = {
   "ui.performancePage.trendStarted": "रिकॉर्डिंग {{date}} को शुरू हुई। 2 या ज़्यादा दिन दर्ज होने पर रेखा दिखेगी।",
   "ui.performancePage.trendEmpty": "इस अवधि में अभी कुछ दर्ज नहीं है।",
   "ui.performancePage.trendPoint": "{{date}} · {{value}}",
+  "ui.performancePage.openOnNostr": "Nostr पर खोलें",
+  "ui.performancePage.openOnX": "X पर खोलो",
   // Performance table columns (lib/performanceTable): short must stay a tight token, at most 8 characters
   "lib.performanceTable.postedShort": "पोस्ट",
   "lib.performanceTable.postedFull": "पोस्ट हुई",
@@ -537,6 +543,7 @@ const words: Translation = {
   "ui.conversationsPage.from": "<sources/> से",
   // {{when}} is a date and time.
   "ui.conversationsPage.replied": "रिप्लाई किया {{when}}",
+  "ui.conversationsPage.repliedOnNostr": "रिप्लाई किया {{when}} — Nostr पर खोलें",
   "ui.conversationsPage.openOnX": "X पर खोलो",
   "ui.conversationsPage.openOnNostr": "Nostr पर खोलें",
 
@@ -821,6 +828,8 @@ const words: Translation = {
   "ui.calendarPage.count.coming_other": "{{count}} आने वाले",
   "ui.calendarPage.count.paused_one": "{{count}} रुका हुआ",
   "ui.calendarPage.count.paused_other": "{{count}} रुके हुए",
+  "ui.calendarPage.openOnNostr": "Nostr पर खोलें",
+  "ui.calendarPage.openOnX": "X पर खोलो",
   "ui.nav.posts": "पोस्ट",
   "ui.nav.snippets": "स्निपेट",
   "ui.nav.compose": "लिखो",

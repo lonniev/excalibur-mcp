@@ -21,8 +21,85 @@ export function replyCharsLeft(text: string, max = REPLY_MAX): number {
   return max - Array.from(text.trim()).length;
 }
 
-export function leadChannel(row: { channel?: string | null }): "nostr" | "x" {
-  return row.channel === "nostr" ? "nostr" : "x";
+const HEX64 = /^[0-9a-f]{64}$/i;
+const NJUMP = "https://njump.me/";
+
+export type LeadLinkRow = {
+  channel?: string | null;
+  url?: string | null;
+  nevent?: string | null;
+  native_id?: string | null;
+  conversation_id?: string | null;
+  tweet_id?: string | null;
+  author_npub?: string | null;
+  author_url?: string | null;
+  reply_url?: string | null;
+  reply_native_id?: string | null;
+};
+
+export function leadChannel(row: LeadLinkRow): "nostr" | "x" {
+  if (row.channel === "nostr") return "nostr";
+  if (row.channel === "x") return "x";
+  if (row.author_npub) return "nostr";
+  const native = String(row.native_id || row.conversation_id || "");
+  if (HEX64.test(native) && !row.tweet_id) return "nostr";
+  return "x";
+}
+
+function njumpUrl(pointer: string): string {
+  const raw = pointer.trim();
+  if (!raw) return "";
+  if (raw.startsWith(NJUMP)) return raw;
+  return `${NJUMP}${raw.replace(/^\/+/, "")}`;
+}
+
+function isXHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com");
+  } catch {
+    return /(?:^|\/\/|\.)(?:x|twitter)\.com\b/i.test(url);
+  }
+}
+
+function nostrPointer(row: LeadLinkRow): string {
+  return String(row.nevent || row.native_id || row.conversation_id || "").trim();
+}
+
+/// The public page a person opens to read the lead. Nostr always lands on
+/// njump.me; X keeps the server-built status URL.
+export function leadOpenUrl(row: LeadLinkRow): string {
+  if (leadChannel(row) === "nostr") {
+    if (row.url && row.url.startsWith(NJUMP) && !isXHost(row.url)) return row.url;
+    const pointer = nostrPointer(row);
+    return pointer ? njumpUrl(pointer) : "";
+  }
+  if (row.url && !row.url.startsWith(NJUMP)) return row.url;
+  return row.tweet_id ? `https://x.com/i/status/${row.tweet_id}` : (row.url ?? "");
+}
+
+/// Nostr authors open on njump.me/<npub>. X authors keep the lead's post URL.
+export function leadAuthorUrl(row: LeadLinkRow): string {
+  if (leadChannel(row) === "nostr") {
+    if (row.author_url && row.author_url.startsWith(NJUMP) && !isXHost(row.author_url)) return row.author_url;
+    if (row.author_npub) return njumpUrl(row.author_npub);
+    return leadOpenUrl(row);
+  }
+  return leadOpenUrl(row);
+}
+
+/// The patron's posted reply, rewritten onto njump.me when the lead is Nostr.
+export function leadReplyUrl(row: LeadLinkRow): string | null {
+  if (leadChannel(row) === "nostr") {
+    if (row.reply_url && row.reply_url.startsWith(NJUMP) && !isXHost(row.reply_url)) return row.reply_url;
+    if (row.reply_native_id) return njumpUrl(row.reply_native_id);
+    return null;
+  }
+  return row.reply_url ?? null;
+}
+
+export function leadOpenLabel(row: LeadLinkRow): MessageKey {
+  return leadChannel(row) === "nostr" ? "ui.conversationsPage.openOnNostr" : "ui.conversationsPage.openOnX";
 }
 
 /// X's web composer, prefilled as a reply. The patron presses Post inside X —

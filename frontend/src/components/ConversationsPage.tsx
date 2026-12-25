@@ -32,7 +32,8 @@ import {
 import { QUOTES } from "../lib/quotes";
 import { quoteStyles } from "../lib/quoteStyles";
 import {
-  ALL_LEADS, compactCount, leadChannel, listChannelOf, MAX_CLAUSE, normalizePgTimestamp, queryChannelOf,
+  ALL_LEADS, compactCount, leadAuthorUrl, leadChannel, leadOpenLabel, leadOpenUrl, leadReplyUrl,
+  listChannelOf, MAX_CLAUSE, normalizePgTimestamp, queryChannelOf,
   runSummary, savedQueryDirty, scoreTone, signalTitle,
   searchChannelOf, sourceNames, STATUSES, viewStatuses, type LeadsView,
 } from "../lib/conversationsPresentation";
@@ -571,6 +572,9 @@ function LeadRow({
   const t = useT();
   const dim = r.status === "dismissed" ? "opacity-50" : "";
   const nostr = leadChannel(r) === "nostr";
+  const openUrl = leadOpenUrl(r);
+  const authorUrl = leadAuthorUrl(r);
+  const replyUrl = leadReplyUrl(r);
   const authorLabel = nostr
     ? (r.author_nip05 || (r.author_npub ? shortenKey(r.author_npub) : r.author_username))
     : `@${r.author_username}`;
@@ -598,11 +602,23 @@ function LeadRow({
           </span>
         </td>
         <td className="px-3 py-2.5 align-top max-w-xl">
-          <p className={`text-stone-700 dark:text-zinc-300 ${expanded ? "" : "line-clamp-2"}`}>{r.text}</p>
+          {openUrl ? (
+            <a
+              href={openUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className={`block text-stone-700 hover:text-amber-700 dark:text-zinc-300 dark:hover:text-amber-400 ${expanded ? "" : "line-clamp-2"}`}
+            >
+              {r.text}
+            </a>
+          ) : (
+            <p className={`text-stone-700 dark:text-zinc-300 ${expanded ? "" : "line-clamp-2"}`}>{r.text}</p>
+          )}
         </td>
         <td className="px-3 py-2.5 align-top text-xs whitespace-nowrap">
           <a
-            href={r.url}
+            href={authorUrl || openUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
@@ -611,6 +627,17 @@ function LeadRow({
             {authorLabel}
             <ExternalLink className="h-3 w-3" />
           </a>
+          {openUrl && (
+            <a
+              href={openUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="mt-0.5 inline-flex items-center gap-1 text-amber-600 hover:underline dark:text-amber-400"
+            >
+              {t(leadOpenLabel(r))} <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
           {!nostr && (
             <div className="mt-0.5 inline-flex items-center gap-1 text-stone-400 dark:text-zinc-500">
               <Users className="h-3 w-3" />
@@ -667,26 +694,28 @@ function LeadRow({
               <div>{nostr ? `⚡ ${r.like_count}` : `♥ ${r.like_count}`} · {r.is_reply ? t("ui.conversationsPage.isReply") : t("ui.conversationsPage.topOfThread")}</div>
               <div>{t("ui.conversationsPage.foundSeen", { found: when(r.found_at, timeZone), seen: when(r.last_seen_at, timeZone) })}</div>
               <div><Tx ns={WORDS} k="ui.conversationsPage.from" components={{ sources: <span className="text-stone-700 dark:text-zinc-300">{sources}</span> }} />{r.status_at && <> · {t(STATUS_WORD[r.status])} {when(r.status_at, timeZone)}</>}</div>
-              {r.reply_url && (
+              {replyUrl && (
                 <a
-                  href={r.reply_url}
+                  href={replyUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => e.stopPropagation()}
                   className="inline-flex items-center gap-1 text-amber-600 hover:underline dark:text-amber-400"
                 >
-                  <Reply className="h-3 w-3" /> {t("ui.conversationsPage.replied", { when: when(r.replied_at, timeZone) })}
+                  <Reply className="h-3 w-3" /> {t(nostr ? "ui.conversationsPage.repliedOnNostr" : "ui.conversationsPage.replied", { when: when(r.replied_at, timeZone) })}
                 </a>
               )}
-              <a
-                href={r.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 text-amber-600 hover:underline dark:text-amber-400 sm:col-span-2"
-              >
-                {nostr ? t("ui.conversationsPage.openOnNostr") : t("ui.conversationsPage.openOnX")} <ExternalLink className="h-3 w-3" />
-              </a>
+              {openUrl && (
+                <a
+                  href={openUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1 text-amber-600 hover:underline dark:text-amber-400 sm:col-span-2"
+                >
+                  {t(leadOpenLabel(r))} <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
             </div>
             {replying && (
               <ConversationReplyEditor

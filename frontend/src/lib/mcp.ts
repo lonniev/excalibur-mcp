@@ -37,6 +37,8 @@ export interface PostSummary {
   publish_at: string | null;
   updated_at: string | null;
   tweet_url?: string | null;
+  nostr_event_id?: string | null;
+  nostr_naddr?: string | null;
   // Set when the scheduler last successfully fired this post (even a recurring
   // post that then rescheduled to its next date). Pairs with tweet_url.
   last_sent_at?: string | null;
@@ -130,6 +132,8 @@ export interface PostRow {
   cease_at?: string | null;
   last_sent_at?: string | null;
   tweet_url?: string | null;
+  nostr_event_id?: string | null;
+  nostr_naddr?: string | null;
   last_attempt_at?: string | null;
   last_attempt_reason?: string | null;
   last_attempt_detail?: string | null;
@@ -760,6 +764,8 @@ export interface ConversationRow {
   channel?: "nostr" | "x";
   native_id?: string | null;
   native_thread_id?: string | null;
+  nevent?: string | null;
+  author_url?: string | null;
   author_npub?: string | null;
   author_nip05?: string | null;
   author_lud16?: string | null;
