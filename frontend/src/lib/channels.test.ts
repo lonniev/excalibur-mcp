@@ -120,6 +120,17 @@ describe("doc.nostr", () => {
       serializeNostrOptions({ kind: 30023, title: "Hi", teaser: " ", hashtags: ["Nostr"], d: "slug", image: "https://x/y.png" }),
       { kind: 30023, title: "Hi", image: "https://x/y.png", d: "slug", hashtags: ["nostr"] },
     );
+    assert.deepEqual(
+      serializeNostrOptions({
+        kind: 1,
+        image: "https://excalibur.tollbooth-dpyc.com/media/aa.png",
+        imeta: { url: "https://excalibur.tollbooth-dpyc.com/media/aa.png", m: "image/png", x: "aa" },
+      }),
+      {
+        image: "https://excalibur.tollbooth-dpyc.com/media/aa.png",
+        imeta: { url: "https://excalibur.tollbooth-dpyc.com/media/aa.png", m: "image/png", x: "aa" },
+      },
+    );
   });
   it("parses typed hashtags", () => {
     assert.deepEqual(parseHashtagInput("#Bitcoin, sound-money  nostr"), ["bitcoin", "sound-money", "nostr"]);

@@ -105,10 +105,22 @@ def test_options_clean_hashtags_and_urls():
 @pytest.mark.parametrize("raw", [
     {"kind": 4}, {"kind": True}, {"hashtags": "bitcoin"}, {"hashtags": ["two words"]},
     {"canonical_url": "ftp://x"}, {"title": "x" * 201}, {"tweet_url": "u"},
+    {"imeta": "https://x"}, {"imeta": {"m": "image/png"}},
 ])
 def test_malformed_options_are_refused(raw):
     with pytest.raises(ValueError):
         nostr_post.options_of({"nostr": raw})
+
+
+def test_imeta_options_are_kept():
+    opts = nostr_post.options_of({"nostr": {
+        "image": "https://excalibur.tollbooth-dpyc.com/media/aa.png",
+        "imeta": {
+            "url": "https://excalibur.tollbooth-dpyc.com/media/aa.png",
+            "m": "image/png", "x": "aa", "size": "12", "dim": "8x6", "alt": "dot",
+        },
+    }})
+    assert opts["imeta"]["dim"] == "8x6" and opts["imeta"]["alt"] == "dot"
 
 
 def test_title_falls_back_to_the_first_line():
@@ -144,6 +156,35 @@ async def test_a_note_appends_its_canonical_url_once(relays):
     await nostr_post.publish(signer, TAKE, opts, identifier="unused")
     assert relays.events[0]["content"] == f"Fresh take.\n\n{url}"
     assert relays.events[1]["content"] == TAKE
+
+
+async def test_a_note_emits_nip92_imeta_and_keeps_the_r_tag(relays):
+    signer = _signer()
+    url = "https://excalibur.tollbooth-dpyc.com/media/" + ("ab" * 32) + ".png"
+    opts = nostr_post.options_of({"nostr": {
+        "image": url,
+        "imeta": {"url": url, "m": "image/png", "x": "ab" * 32, "size": "12", "dim": "8x6", "alt": "dot"},
+    }})
+    await nostr_post.publish(signer, f"{url}\n\ngm", opts, identifier="unused")
+    (note,) = relays.events
+    assert ["r", url] in note["tags"]
+    imeta = _tag(note, "imeta")
+    assert imeta is not None
+    assert imeta[0] == "imeta"
+    assert f"url {url}" in imeta
+    assert "m image/png" in imeta
+    assert "dim 8x6" in imeta
+    assert "alt dot" in imeta
+
+
+async def test_a_note_without_imeta_still_emits_only_the_r_tag(relays):
+    signer = _signer()
+    url = "https://i.postimg.cc/x.png"
+    opts = nostr_post.options_of({"nostr": {"image": url}})
+    await nostr_post.publish(signer, "gm", opts, identifier="unused")
+    (note,) = relays.events
+    assert ["r", url] in note["tags"]
+    assert _tag(note, "imeta") is None
 
 
 async def test_a_note_no_relay_took_is_a_failure(monkeypatch):

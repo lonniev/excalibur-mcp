@@ -120,6 +120,7 @@ labeled bot keypair per patron, minted by eXcalibur, stored only as ciphertext
 | `provision_nostr_agent` | Create or refresh your agent: publishes its kind-0 profile (NIP-24 `bot: true`, optional NIP-05, an `about` that names your npub) and its NIP-65 relay list with `wss://relay.tollbooth-dpyc.org` first. Returns `agent_npub` and `agent_pubkey_hex` |
 | `get_nostr_agent` | Read your agent's public identity (free) |
 | `publish_nostr_post` | Publish a kind-1 note, or a NIP-23 kind-30023 article plus a kind-1 teaser that embeds it (`nostr:naddr1…` and an `a` tag). Returns `event_id`, `nevent`, `naddr`, and every relay's answer |
+| `upload_media` | Store a JPEG/PNG/GIF/WebP image on public media hosting (`/media/<sha256>.<ext>`) and optionally attach it to a stored post |
 
 The first-party relay accepts writes only from allowlisted pubkeys.
 `provision_nostr_agent` vouches for the agent there itself (NIP-86 `allowpubkey`,
@@ -241,7 +242,8 @@ src/excalibur_mcp/
   conversation_scoring.py  Pure scoring + query composition for conversation leads
   metrics_harvest.py       Post-metrics harvest cadence and derived reach scores
   nostr_note.py    Public Nostr notes signed by an ephemeral scribe key
-  tools/           Domain storage handlers (posts, snippets, voices, conversations, metrics)
+  media_store.py   Validate images and PUT them to Cloudflare R2 (content-addressed)
+  tools/           Domain storage handlers (posts, snippets, voices, conversations, metrics, media)
   db/              eXcalibur persistence on the wheel's NeonVault (posts, snippets, voices,
                    conversations, metrics, scheduler runs, migrations)
 modal_app.py       Detached runner for long dynamic-block resolves (Modal)
@@ -291,6 +293,9 @@ set as environment variables:
 | `btcpay_store_id` | Store ID for invoices |
 | `btcpay_api_key` | API key with invoice permissions |
 | `llm_api_key` | Optional. Model-router key (OpenRouter by default) for `refine_post_region` and dynamic blocks; posting works without it |
+| `r2_account_id`, `r2_access_key_id`, `r2_secret_access_key` | Optional. Cloudflare R2 credentials for `upload_media`. Also accepted as env vars `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` |
+| `r2_bucket_name` | Optional. R2 bucket (default `excalibur-media`; env `R2_BUCKET_NAME`) |
+| `r2_public_base_url` | Optional. Public origin for `/media/<sha256>.<ext>` (default `https://excalibur.tollbooth-dpyc.com`; env `R2_PUBLIC_BASE_URL`) |
 | `modal_token_id`, `modal_token_secret`, `modal_app_name` | Optional. Modal workspace that runs long dynamic-block resolves detached from the MCP host |
 | `github_repo`, `github_token` | Optional. Where `report_issue` files patron field reports (token needs only `issues:write`) |
 

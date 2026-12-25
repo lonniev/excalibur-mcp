@@ -190,6 +190,10 @@ _DOMAIN_TOOLS = [
                  title="Publish a Nostr post", behavior=CREATES_REMOTE,
                  intent="Publish a Nostr note or long-form article (with teaser) signed by your Nostr agent",
                  pricing_hint_type="flat", pricing_hint_value=5),
+    ToolIdentity(tool_id=capability_uuid("upload_media"), capability="upload_media", category="write",
+                 title="Upload an image", behavior=CREATES,
+                 intent="Store a validated image on public media hosting and optionally attach it to a post",
+                 pricing_hint_type="flat", pricing_hint_value=5),
     ToolIdentity(tool_id=capability_uuid("save_snippet"), capability="save_snippet", category="free",
                  title="Save a snippet", behavior=SAVES, intent="Create or update a saved post snippet"),
     ToolIdentity(tool_id=capability_uuid("delete_snippet"), capability="delete_snippet", category="free",
@@ -316,7 +320,7 @@ runtime = OperatorRuntime(
     tool_registry={**STANDARD_IDENTITIES, **TOOL_REGISTRY},
     operator_credential_template=CredentialTemplate(
         service="excalibur-operator",
-        version=4,
+        version=5,
         fields={
             "btcpay_host": FieldSpec(
                 required=True, sensitive=True,
@@ -342,12 +346,32 @@ runtime = OperatorRuntime(
                 required=False, sensitive=True,
                 description="Model-router API key (OpenRouter by default) used to refine post regions and resolve dynamic blocks. Optional — posting works without it.",
             ),
+            "r2_account_id": FieldSpec(
+                required=False, sensitive=False,
+                description="Cloudflare account ID for the R2 bucket that stores upload_media images. Optional — posting works without it.",
+            ),
+            "r2_access_key_id": FieldSpec(
+                required=False, sensitive=True,
+                description="Cloudflare R2 S3-compatible access key ID for upload_media.",
+            ),
+            "r2_secret_access_key": FieldSpec(
+                required=False, sensitive=True,
+                description="Cloudflare R2 S3-compatible secret access key for upload_media.",
+            ),
+            "r2_bucket_name": FieldSpec(
+                required=False, sensitive=False, default="excalibur-media",
+                description="R2 bucket name for upload_media (default: excalibur-media).",
+            ),
+            "r2_public_base_url": FieldSpec(
+                required=False, sensitive=False, default="https://excalibur.tollbooth-dpyc.com",
+                description="Public origin that serves /media/<sha256>.<ext> (default: https://excalibur.tollbooth-dpyc.com).",
+            ),
             # Durable long-runner secrets (optional): when present, the 90–210s
             # dynamic-block resolve offloads to detached Prefect compute instead
             # of the recycling front. Normal operator secrets — wheel-owned defs.
             **LONGRUNNER_CREDENTIAL_FIELDS,
         },
-        description="BTCPay Lightning payment + X OAuth2 app credentials (+ optional durable long-runner)",
+        description="BTCPay Lightning payment + X OAuth2 app credentials (+ optional LLM, R2 media, durable long-runner)",
     ),
     oauth_provider=OAuthProviderConfig(
         authorize_url="https://x.com/i/oauth2/authorize",
@@ -821,6 +845,54 @@ async def publish_nostr_post(
 
 
 @tool
+@runtime.paid_tool(capability_uuid("upload_media"), catch_errors=True)
+async def upload_media(
+    data_base64: str,
+    content_type: str,
+    filename: str = "",
+    alt: str = "",
+    post_id: str = "",
+    attach: str = "",
+    npub: PatronNpub = "",
+) -> dict:
+    """Upload a JPEG, PNG, GIF, or WebP image and get a public HTTPS URL.
+
+    The bytes are stored on Cloudflare R2 under a content-addressed key, so
+    uploading the same image twice returns the same URL. The public address is
+    ``https://excalibur.tollbooth-dpyc.com/media/<sha256>.<ext>``.
+
+    When ``post_id`` is set, the image is attached to that stored post (you
+    must own it). ``attach`` is ``nostr_image`` (default), ``inline_block1``,
+    or ``both``:
+      - ``nostr_image`` sets ``doc.nostr.image`` and NIP-92 ``doc.nostr.imeta``
+        so a kind-1 publish carries the image metadata.
+      - ``inline_block1`` prepends the bare image URL to Block 1 (not Markdown)
+        so Nostr clients render it inline. Skipped when the URL is already there.
+      - ``both`` does both.
+
+    Returns ``{success, url, sha256, mime_type, size_bytes, dim, filename,
+    imeta}``, plus ``post_id`` and ``attached`` when attaching. The fare is
+    refunded on validation, storage, or attach failure.
+
+    Args:
+        data_base64: The image bytes, standard base64 (no whitespace).
+        content_type: ``image/jpeg``, ``image/png``, ``image/gif``, or ``image/webp``.
+        filename: Optional original filename, echoed back.
+        alt: Optional accessibility text stored on the NIP-92 imeta tag.
+        post_id: Optional stored post to attach the image to.
+        attach: How to attach when ``post_id`` is set: ``nostr_image``,
+            ``inline_block1``, or ``both``. Defaults to ``nostr_image``.
+    """
+    from excalibur_mcp.tools import media as media_tools
+
+    return await media_tools.upload(
+        runtime, capability_uuid("upload_media"),
+        data_base64=data_base64, content_type=content_type,
+        filename=filename, alt=alt, post_id=post_id, attach=attach, npub=npub,
+    )
+
+
+@tool
 @runtime.paid_tool(capability_uuid("post_tweet_image"), catch_errors=True)
 async def post_tweet_image(
     text: str,
@@ -920,10 +992,12 @@ async def create_post(
                 ``{"x": false, "nostr": true}`` publishes on Nostr alone, with no X
                 account or tweet involved; both true posts to X then Nostr.
               - ``nostr``: how it looks on Nostr — ``{"kind": 1 | 30023, "title",
-                "summary", "teaser", "hashtags": [...], "image", "canonical_url",
-                "d"}``. Kind 30023 publishes a long-form article plus a kind-1
-                teaser that embeds it. Nostr posts are signed by your agent
-                (``provision_nostr_agent``).
+                "summary", "teaser", "hashtags": [...], "image", "imeta",
+                "canonical_url", "d"}``. Kind 30023 publishes a long-form article
+                plus a kind-1 teaser that embeds it. ``imeta`` is NIP-92 image
+                metadata (``url``, ``m``, ``x``, ``size``, ``dim``, ``alt``) that
+                a kind-1 publish emits as an ``imeta`` tag. Nostr posts are
+                signed by your agent (``provision_nostr_agent``).
             Voice/bans live in your separate Voice profile and the schedule in
             ``publish_at``/``recurrence``/``cease_at`` — neither belongs in ``doc``.
         text_cache: Composed text (blocks joined) for scheduler + list excerpts.

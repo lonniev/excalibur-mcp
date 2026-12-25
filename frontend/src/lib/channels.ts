@@ -9,7 +9,7 @@
 // The doc shapes mirror src/excalibur_mcp/nostr_post.py exactly:
 //   doc.channels = { x: boolean, nostr: boolean }   (absent = legacy X-only)
 //   doc.nostr    = { kind: 1 | 30023, title?, summary?, hashtags?, image?,
-//                    canonical_url?, d?, teaser? }
+//                    imeta?, canonical_url?, d?, teaser? }
 
 export type ChannelId = "nostr" | "x";
 
@@ -25,6 +25,7 @@ export interface NostrOptions {
   summary?: string;
   hashtags?: string[];
   image?: string;
+  imeta?: Record<string, string>;
   canonical_url?: string;
   d?: string;
   teaser?: string;
@@ -118,7 +119,7 @@ export function channelsFromDoc(doc: unknown): ChannelSelection | null {
   return { x, nostr };
 }
 
-const NOSTR_KEYS = ["kind", "title", "summary", "hashtags", "image", "canonical_url", "d", "teaser"] as const;
+const NOSTR_KEYS = ["kind", "title", "summary", "hashtags", "image", "imeta", "canonical_url", "d", "teaser"] as const;
 
 /** The doc's Nostr presentation, normalized; defaults to a kind-1 note. */
 export function nostrOptionsFromDoc(doc: unknown): NostrOptions {
@@ -134,6 +135,13 @@ export function nostrOptionsFromDoc(doc: unknown): NostrOptions {
   if (Array.isArray(obj.hashtags)) {
     const tags = cleanHashtags(obj.hashtags.filter((t): t is string => typeof t === "string"));
     if (tags.length) out.hashtags = tags;
+  }
+  if (obj.imeta && typeof obj.imeta === "object" && !Array.isArray(obj.imeta)) {
+    const imeta: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj.imeta as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim()) imeta[k] = v;
+    }
+    if (imeta.url) out.imeta = imeta;
   }
   return out;
 }
@@ -166,6 +174,9 @@ export function serializeNostrOptions(opts: NostrOptions): Record<string, unknow
   }
   const tags = cleanHashtags(opts.hashtags ?? []);
   if (tags.length) out.hashtags = tags;
+  if (opts.imeta && typeof opts.imeta.url === "string" && opts.imeta.url.trim()) {
+    out.imeta = { ...opts.imeta };
+  }
   return Object.keys(out).length ? out : undefined;
 }
 

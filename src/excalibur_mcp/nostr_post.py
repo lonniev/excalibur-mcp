@@ -14,8 +14,10 @@ Two shapes:
 
 A post's doc chooses where it goes with ``channels`` (``{"x": bool, "nostr": bool}``)
 and how it looks on Nostr with ``nostr`` (``{"kind": 1|30023, "title", "summary",
-"hashtags", "image", "canonical_url", "d", "teaser"}``). A doc without ``channels``
-is the X-only post it always was.
+"hashtags", "image", "imeta", "canonical_url", "d", "teaser"}``). A doc without
+``channels`` is the X-only post it always was. Kind-1 notes emit a NIP-92
+``imeta`` tag when ``doc.nostr.imeta`` is present, and keep the existing ``r``
+image tag.
 """
 
 from __future__ import annotations
@@ -46,7 +48,10 @@ _HASHTAG_MAX = 64
 _URL_MAX = 2000
 _D_MAX = 200
 _POINTER_RELAYS = 2  # relay hints carried in an naddr/nevent; more only bloats it
-_OPTION_KEYS = {"kind", "title", "summary", "hashtags", "image", "canonical_url", "d", "teaser"}
+_OPTION_KEYS = {
+    "kind", "title", "summary", "hashtags", "image", "canonical_url", "d", "teaser", "imeta",
+}
+_IMETA_FIELDS = ("url", "m", "x", "size", "dim", "alt")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +128,31 @@ def channels_of(doc: Any) -> Channels:
     return channels
 
 
+def _imeta(value: Any) -> dict[str, str] | None:
+    """NIP-92 image metadata stored on ``doc.nostr.imeta``. Raises if malformed."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("nostr.imeta must be an object")
+    unknown = set(value) - set(_IMETA_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown nostr.imeta keys: {sorted(unknown)}")
+    url = _url(value.get("url"), "nostr.imeta.url")
+    if not url:
+        raise ValueError("nostr.imeta.url is required")
+    out: dict[str, str] = {"url": url}
+    for key in ("m", "x", "size", "dim", "alt"):
+        raw = value.get(key)
+        if raw is None or raw == "":
+            continue
+        if not isinstance(raw, str):
+            raise ValueError(f"nostr.imeta.{key} must be a string")
+        cleaned = raw.strip()
+        if cleaned:
+            out[key] = cleaned
+    return out
+
+
 def options_of(doc: Any) -> dict[str, Any]:
     """The doc's Nostr presentation, validated. Raises on malformed options."""
     raw = doc.get("nostr") if isinstance(doc, dict) else None
@@ -142,6 +172,7 @@ def options_of(doc: Any) -> dict[str, Any]:
         "image": _url(raw.get("image"), "nostr.image"),
         "canonical_url": _url(raw.get("canonical_url"), "nostr.canonical_url"),
         "d": _text(raw.get("d"), "nostr.d", _D_MAX),
+        "imeta": _imeta(raw.get("imeta")),
     }
 
 
@@ -175,15 +206,18 @@ async def publish_note(
     root_event_id: str | None = None,
     reply_to_pubkey: str | None = None,
     relay_hint: str | None = None,
+    imeta: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Sign a kind-1 note as the agent and fan it out to the agent's relays.
 
     ``success`` is whether at least one relay accepted it; every relay's answer
     is in ``note.relays`` and the first-party relay's in ``first_party_relay``.
     NIP-10 reply tags are attached when ``reply_to_event_id`` is set.
+    ``image_urls`` still become ``r`` tags; ``imeta`` adds NIP-92 metadata.
     """
     event = build_note_event(
         signer.secret_hex, content, hashtags=list(hashtags), image_urls=list(image_urls),
+        imeta=list(imeta) if imeta else None,
         reply_to_event_id=reply_to_event_id, root_event_id=root_event_id,
         reply_to_pubkey=reply_to_pubkey, relay_hint=relay_hint,
     )
@@ -301,10 +335,15 @@ async def publish(
         )
     canonical = options["canonical_url"]
     content = f"{text}\n\n{canonical}" if canonical and canonical not in text else text
+    imeta = [options["imeta"]] if options.get("imeta") else None
+    image_urls = [options["image"]] if options["image"] else []
+    if not image_urls and options.get("imeta"):
+        image_urls = [options["imeta"]["url"]]
     return await publish_note(
         signer, content,
         hashtags=options["hashtags"],
-        image_urls=[options["image"]] if options["image"] else [],
+        image_urls=image_urls,
+        imeta=imeta,
     )
 
 

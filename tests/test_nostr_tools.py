@@ -18,6 +18,8 @@ def test_the_nostr_tools_have_identities():
     assert _identity("get_nostr_agent").behavior == READS
     assert _identity("publish_nostr_post").category == "write"
     assert _identity("publish_nostr_post").behavior == CREATES_REMOTE
+    assert _identity("upload_media").category == "write"
+    assert _identity("upload_media").pricing_hint_value == 5
 
 
 async def test_the_nostr_tools_are_served():

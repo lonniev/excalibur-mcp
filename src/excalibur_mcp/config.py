@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     # an owner who has not chosen their own (comma-separated). See utm.py.
     utm_default_hosts: str = "cafe.tollbooth-dpyc.com"
 
+    # Cloudflare R2 for ``upload_media``. Production values arrive via the
+    # ``excalibur-operator`` vault (``r2_*``); these env vars cover local runs.
+    r2_account_id: str | None = None
+    r2_access_key_id: str | None = None
+    r2_secret_access_key: str | None = None
+    r2_bucket_name: str = "excalibur-media"
+    r2_public_base_url: str = "https://excalibur.tollbooth-dpyc.com"
+
     # ── Constraint Engine (opt-in) ───────────────────────────────────
     constraints_enabled: bool = False
     constraints_config: str | None = None
