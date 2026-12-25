@@ -215,11 +215,19 @@ export default function ContentEditorPage({ kind }: { kind: Kind }) {
   // it so a swipe away from unsaved edits can prompt first. Voice/bans are global
   // prefs, not post content, so they're excluded from the signature.
   const baseline = useRef<string | null>(null);
+  // sigOf must keep a stable identity: applyPostRow (and so the load effect)
+  // depends on it. Reading the live channels through refs, rather than listing
+  // them as dependencies, keeps a channel toggle from re-running the load and
+  // re-applying the saved post over the patron's edits (which also looped,
+  // since every re-apply stored freshly built channel/block objects).
+  const channelsRef = useRef(channels);
+  channelsRef.current = channels;
+  const nostrOptsRef = useRef(nostrOpts);
+  nostrOptsRef.current = nostrOpts;
   const sigOf = useCallback(
-    (blks: Block[], pub: string, fq: Freq, iv: number, cz: string, ttl: string, ch: ChannelSelection | null = channels, no: NostrOptions = nostrOpts) =>
+    (blks: Block[], pub: string, fq: Freq, iv: number, cz: string, ttl: string, ch: ChannelSelection | null = channelsRef.current, no: NostrOptions = nostrOptsRef.current) =>
       JSON.stringify([serializeBlocks(blks), pub, fq, iv, cz, ttl.trim(), ch, no]),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [channels, nostrOpts],
+    [],
   );
   // Full PostRow cache keyed by post_id. The adjacent posts are prefetched so a
   // step lands instantly with no fetch wait; an entry is dropped on save so a
