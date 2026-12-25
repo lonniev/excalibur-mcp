@@ -1,41 +1,51 @@
-"""Content-addressed image storage on Cloudflare R2.
+"""Validate images and upload them to public Blossom servers (BUD-02).
 
-``upload_media`` validates a base64 image, stores it at
-``media/<sha256>.<ext>``, and returns the public URL served from
-``excalibur.tollbooth-dpyc.com/media/<sha256>.<ext>``. Identical bytes land
-on the same key, so a retry is a no-op PUT of the same object.
+``upload_media`` checks a base64 image, signs a kind-24242 upload token with
+the patron's Nostr agent, and ``PUT``s the bytes to ``/upload``. Servers are
+tried in order; the first valid HTTPS descriptor wins. No operator bucket,
+Pages route, or vault secret is required.
 
-R2 credentials come from the operator vault (``excalibur-operator``) and
-fall back to ``R2_*`` environment variables. The S3-compatible PUT is
-signed with AWS SigV4 over ``httpx`` — no boto3.
+``BLOSSOM_SERVERS`` (comma-separated HTTPS origins) overrides the built-in
+list when an operator wants a custom set.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
+import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 import fitz
 import httpx
+from pynostr.event import Event
+from tollbooth.nostr_publish import load_private_key
 
 from excalibur_mcp.config import get_settings
+from excalibur_mcp.nostr_agent import AgentSigner
 from excalibur_mcp.x_client import ALLOWED_IMAGE_CONTENT_TYPES, MAX_IMAGE_SIZE_BYTES
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_R2_BUCKET = "excalibur-media"
-DEFAULT_PUBLIC_BASE_URL = "https://excalibur.tollbooth-dpyc.com"
-R2_REGION = "auto"
-R2_SERVICE = "s3"
-R2_UPLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
+# Verified from this environment on 2026-12-25: each accepted PUT /upload with
+# a BUD-02 / kind-24242 Authorization: Nostr <standard base64> token and
+# returned a JSON descriptor with an https url and matching sha256.
+DEFAULT_BLOSSOM_SERVERS: tuple[str, ...] = (
+    "https://cdn.nostrcheck.me",
+    "https://blossom.nostr.build",
+    "https://blossom.band",
+    "https://blossom.primal.net",
+)
+
+BLOSSOM_UPLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
+AUTH_TTL_SECONDS = 300
+KIND_BLOSSOM_AUTH = 24242
 
 CONTENT_TYPE_EXT: dict[str, str] = {
     "image/jpeg": "jpg",
@@ -43,7 +53,6 @@ CONTENT_TYPE_EXT: dict[str, str] = {
     "image/gif": "gif",
     "image/webp": "webp",
 }
-EXT_CONTENT_TYPE: dict[str, str] = {ext: mime for mime, ext in CONTENT_TYPE_EXT.items()}
 FITZ_FILETYPE: dict[str, str] = {
     "image/jpeg": "jpeg",
     "image/png": "png",
@@ -51,32 +60,21 @@ FITZ_FILETYPE: dict[str, str] = {
     "image/webp": "webp",
 }
 
-# Vault keys on the ``excalibur-operator`` Secure Courier template.
-VAULT_ACCOUNT_ID = "r2_account_id"
-VAULT_ACCESS_KEY_ID = "r2_access_key_id"
-VAULT_SECRET_ACCESS_KEY = "r2_secret_access_key"
-VAULT_BUCKET_NAME = "r2_bucket_name"
-VAULT_PUBLIC_BASE_URL = "r2_public_base_url"
-
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 
 
 class MediaValidationError(ValueError):
     """The uploaded bytes are not a usable image of an allowed type."""
 
 
-class MediaConfigError(RuntimeError):
-    """R2 credentials are missing or the vault could not be read."""
-
-    def __init__(self, message: str, *, error_code: str = "r2_unconfigured") -> None:
-        super().__init__(message)
-        self.error_code = error_code
-
-
 class MediaStoreError(RuntimeError):
-    """The R2 PUT failed after the image itself was accepted."""
+    """Every Blossom server failed after the image itself was accepted."""
+
+    def __init__(self, message: str, *, attempts: list[dict[str, str]] | None = None) -> None:
+        super().__init__(message)
+        self.attempts = attempts or []
+        self.error_code = "blossom_upload_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,21 +92,6 @@ class ValidatedImage:
 
 
 @dataclass(frozen=True, slots=True)
-class R2Config:
-    """Resolved R2 credentials and public URL prefix."""
-
-    account_id: str
-    access_key_id: str
-    secret_access_key: str
-    bucket_name: str
-    public_base_url: str
-
-    @property
-    def endpoint_host(self) -> str:
-        return f"{self.account_id}.r2.cloudflarestorage.com"
-
-
-@dataclass(frozen=True, slots=True)
 class StoredMedia:
     """The public record of one stored image."""
 
@@ -118,7 +101,7 @@ class StoredMedia:
     size_bytes: int
     dim: str
     ext: str
-    object_key: str
+    server: str
 
 
 def decode_base64_strict(data_base64: str) -> bytes:
@@ -257,247 +240,151 @@ def validate_image(data_base64: str, content_type: str) -> ValidatedImage:
     )
 
 
-def object_key(sha256: str, ext: str) -> str:
-    """R2 object key: ``media/<sha256>.<ext>``."""
+def blossom_servers(override: str | None = None) -> list[str]:
+    """Ordered Blossom origins. Empty override uses the built-in verified list."""
+    raw = override
+    if raw is None:
+        settings = get_settings()
+        raw = settings.blossom_servers or os.environ.get("BLOSSOM_SERVERS") or ""
+    servers: list[str] = []
+    for part in str(raw).split(","):
+        origin = part.strip().rstrip("/")
+        if not origin:
+            continue
+        parsed = urlparse(origin)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise MediaValidationError(
+                f"BLOSSOM_SERVERS entries must be https origins, got {origin!r}",
+            )
+        if origin not in servers:
+            servers.append(origin)
+    return servers or list(DEFAULT_BLOSSOM_SERVERS)
+
+
+def sign_upload_auth(
+    signer: AgentSigner,
+    sha256: str,
+    *,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Sign a BUD-02 / BUD-11 kind-24242 upload token as the patron's agent."""
     if not _SHA256_RE.fullmatch(sha256):
         raise MediaValidationError("sha256 must be 64 lowercase hex characters")
-    if ext not in EXT_CONTENT_TYPE:
-        raise MediaValidationError(f"unsupported media extension: {ext}")
-    return f"media/{sha256}.{ext}"
-
-
-def public_url(base_url: str, sha256: str, ext: str) -> str:
-    """Public HTTPS URL for a stored object."""
-    return f"{base_url.rstrip('/')}/media/{sha256}.{ext}"
-
-
-def _first_nonempty(*values: str | None) -> str:
-    for value in values:
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
-
-
-def r2_config_from_mapping(creds: dict[str, Any] | None = None) -> R2Config:
-    """Resolve R2 settings from a vault mapping, then environment / Settings.
-
-    Vault values win when present so a couriered secret is what production
-    uses. Environment variables cover local runs and tests.
-    """
-    creds = creds or {}
-    settings = get_settings()
-    account_id = _first_nonempty(
-        str(creds.get(VAULT_ACCOUNT_ID) or ""),
-        settings.r2_account_id,
-        os.environ.get("R2_ACCOUNT_ID"),
+    created = int(time.time() if now is None else now)
+    key = load_private_key(signer.secret_hex)
+    event = Event(
+        kind=KIND_BLOSSOM_AUTH,
+        content="Upload media",
+        tags=[
+            ["t", "upload"],
+            ["x", sha256],
+            ["expiration", str(created + AUTH_TTL_SECONDS)],
+        ],
+        pubkey=key.public_key.hex(),
+        created_at=created,
     )
-    access_key_id = _first_nonempty(
-        str(creds.get(VAULT_ACCESS_KEY_ID) or ""),
-        settings.r2_access_key_id,
-        os.environ.get("R2_ACCESS_KEY_ID"),
-    )
-    secret_access_key = _first_nonempty(
-        str(creds.get(VAULT_SECRET_ACCESS_KEY) or ""),
-        settings.r2_secret_access_key,
-        os.environ.get("R2_SECRET_ACCESS_KEY"),
-    )
-    bucket_name = _first_nonempty(
-        str(creds.get(VAULT_BUCKET_NAME) or ""),
-        settings.r2_bucket_name,
-        os.environ.get("R2_BUCKET_NAME"),
-        DEFAULT_R2_BUCKET,
-    )
-    public_base_url = _first_nonempty(
-        str(creds.get(VAULT_PUBLIC_BASE_URL) or ""),
-        settings.r2_public_base_url,
-        os.environ.get("R2_PUBLIC_BASE_URL"),
-        DEFAULT_PUBLIC_BASE_URL,
-    )
-    missing = [
-        name for name, value in (
-            ("R2_ACCOUNT_ID / r2_account_id", account_id),
-            ("R2_ACCESS_KEY_ID / r2_access_key_id", access_key_id),
-            ("R2_SECRET_ACCESS_KEY / r2_secret_access_key", secret_access_key),
-        ) if not value
-    ]
-    if missing:
-        raise MediaConfigError(
-            "Cloudflare R2 is not configured. Courier "
-            "r2_account_id, r2_access_key_id, and r2_secret_access_key "
-            "under service excalibur-operator, or set "
-            + ", ".join(missing)
-            + ". Optional: r2_bucket_name (default excalibur-media) and "
-            "r2_public_base_url (default https://excalibur.tollbooth-dpyc.com).",
-        )
-    parsed = urlparse(public_base_url)
-    if parsed.scheme not in ("https", "http") or not parsed.netloc:
-        raise MediaConfigError(
-            f"R2_PUBLIC_BASE_URL must be an http(s) URL, got {public_base_url!r}",
-        )
-    return R2Config(
-        account_id=account_id,
-        access_key_id=access_key_id,
-        secret_access_key=secret_access_key,
-        bucket_name=bucket_name,
-        public_base_url=public_base_url.rstrip("/"),
-    )
+    event.sign(key.hex())
+    signed = event.to_dict()
+    if not isinstance(signed, dict):
+        raise MediaStoreError("signed Blossom authorization event is not a dict")
+    return signed
 
 
-async def load_r2_config(runtime: Any) -> R2Config:
-    """Load R2 credentials from the operator vault, falling back to env."""
-    creds: dict[str, Any] = {}
-    situation = ""
-    loader = getattr(runtime, "_load_vault_creds", None)
-    service = getattr(runtime, "operator_credential_service", "excalibur-operator")
-    if callable(loader):
-        loaded, situation = await loader(service)
-        if isinstance(loaded, dict):
-            creds = loaded
-    try:
-        return r2_config_from_mapping(creds)
-    except MediaConfigError:
-        if situation:
-            raise MediaConfigError(
-                "Could not read the operator credential vault "
-                f"({situation}). R2 credentials are unavailable just now.",
-                error_code=str(situation),
-            ) from None
-        raise
+def authorization_header(event: dict[str, Any]) -> str:
+    """``Authorization: Nostr <standard base64>`` for a signed kind-24242 event."""
+    payload = json.dumps(event, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return "Nostr " + base64.b64encode(payload).decode("ascii")
 
 
-def _hmac_sha256(key: bytes, message: str) -> bytes:
-    return hmac.new(key, message.encode("utf-8"), hashlib.sha256).digest()
-
-
-def _uri_encode(value: str, *, encode_slash: bool) -> str:
-    safe = _UNRESERVED if encode_slash else _UNRESERVED + "/"
-    return quote(value, safe=safe)
-
-
-def sign_s3_put(
-    *,
-    config: R2Config,
-    key: str,
-    body: bytes,
-    content_type: str,
-    now: datetime | None = None,
-) -> tuple[str, dict[str, str]]:
-    """AWS SigV4 headers for ``PUT /<bucket>/<key>`` against the R2 S3 endpoint.
-
-    Returns ``(url, headers)``. ``host`` is signed and included so the
-    request is complete.
-    """
-    moment = now or datetime.now(timezone.utc)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    else:
-        moment = moment.astimezone(timezone.utc)
-    amz_date = moment.strftime("%Y%m%dT%H%M%SZ")
-    date_stamp = moment.strftime("%Y%m%d")
-    payload_hash = hashlib.sha256(body).hexdigest()
-    host = config.endpoint_host
-    canonical_uri = "/" + _uri_encode(f"{config.bucket_name}/{key}", encode_slash=False)
-    canonical_headers = (
-        f"content-type:{content_type}\n"
-        f"host:{host}\n"
-        f"x-amz-content-sha256:{payload_hash}\n"
-        f"x-amz-date:{amz_date}\n"
-    )
-    signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date"
-    canonical_request = "\n".join([
-        "PUT",
-        canonical_uri,
-        "",
-        canonical_headers,
-        signed_headers,
-        payload_hash,
-    ])
-    credential_scope = f"{date_stamp}/{R2_REGION}/{R2_SERVICE}/aws4_request"
-    string_to_sign = "\n".join([
-        "AWS4-HMAC-SHA256",
-        amz_date,
-        credential_scope,
-        hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-    ])
-    signing_key = _hmac_sha256(
-        _hmac_sha256(
-            _hmac_sha256(
-                _hmac_sha256(
-                    ("AWS4" + config.secret_access_key).encode("utf-8"),
-                    date_stamp,
-                ),
-                R2_REGION,
-            ),
-            R2_SERVICE,
-        ),
-        "aws4_request",
-    )
-    signature = hmac.new(
-        signing_key, string_to_sign.encode("utf-8"), hashlib.sha256,
-    ).hexdigest()
-    authorization = (
-        "AWS4-HMAC-SHA256 "
-        f"Credential={config.access_key_id}/{credential_scope}, "
-        f"SignedHeaders={signed_headers}, "
-        f"Signature={signature}"
-    )
-    url = f"https://{host}/{config.bucket_name}/{key}"
-    headers = {
-        "Authorization": authorization,
-        "Content-Type": content_type,
-        "Host": host,
-        "X-Amz-Content-Sha256": payload_hash,
-        "X-Amz-Date": amz_date,
-    }
-    return url, headers
-
-
-async def put_object(
-    config: R2Config,
-    image: ValidatedImage,
-    *,
-    client: httpx.AsyncClient | None = None,
-    now: datetime | None = None,
-) -> StoredMedia:
-    """PUT the image to R2 at its content-addressed key. Idempotent."""
-    key = object_key(image.sha256, image.ext)
-    url, headers = sign_s3_put(
-        config=config, key=key, body=image.data,
-        content_type=image.content_type, now=now,
-    )
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=R2_UPLOAD_TIMEOUT)
-    try:
-        try:
-            response = await http.put(url, content=image.data, headers=headers)
-        except httpx.HTTPError as exc:
-            raise MediaStoreError(f"R2 upload failed: {exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()
-    if response.status_code not in (200, 201):
-        detail = (response.text or "")[:200]
+def _descriptor_url(body: Any, expected_sha256: str) -> str:
+    if not isinstance(body, dict):
+        raise MediaStoreError("Blossom response is not a JSON object")
+    url = str(body.get("url") or "").strip()
+    if not url.startswith("https://"):
+        raise MediaStoreError("Blossom response missing an https url")
+    returned = str(body.get("sha256") or "").strip().lower()
+    if returned and returned != expected_sha256:
         raise MediaStoreError(
-            f"R2 upload returned {response.status_code}"
-            + (f": {detail}" if detail else ""),
+            f"Blossom sha256 mismatch: expected {expected_sha256}, got {returned}",
         )
+    return url
+
+
+async def put_blossom(
+    server: str,
+    image: ValidatedImage,
+    signer: AgentSigner,
+    *,
+    client: httpx.AsyncClient,
+    now: int | None = None,
+) -> StoredMedia:
+    """PUT one image to ``<server>/upload`` with a fresh BUD-02 token."""
+    event = sign_upload_auth(signer, image.sha256, now=now)
+    headers = {
+        "Authorization": authorization_header(event),
+        "Content-Type": image.content_type,
+        "Content-Length": str(image.size_bytes),
+        "X-SHA-256": image.sha256,
+    }
+    try:
+        response = await client.put(
+            f"{server.rstrip('/')}/upload",
+            content=image.data,
+            headers=headers,
+        )
+    except httpx.TimeoutException as exc:
+        raise MediaStoreError(f"{server} timed out: {exc}") from exc
+    except httpx.HTTPError as exc:
+        raise MediaStoreError(f"{server} upload failed: {exc}") from exc
+
+    if response.status_code not in (200, 201):
+        reason = response.headers.get("x-reason") or (response.text or "")[:200]
+        raise MediaStoreError(
+            f"{server} returned {response.status_code}"
+            + (f": {reason}" if reason else ""),
+        )
+    try:
+        body = response.json()
+    except Exception as exc:
+        raise MediaStoreError(f"{server} returned non-JSON") from exc
+    url = _descriptor_url(body, image.sha256)
     return StoredMedia(
-        url=public_url(config.public_base_url, image.sha256, image.ext),
+        url=url,
         sha256=image.sha256,
         mime_type=image.content_type,
         size_bytes=image.size_bytes,
         dim=image.dim,
         ext=image.ext,
-        object_key=key,
+        server=server,
     )
 
 
 async def store_image(
-    runtime: Any,
     image: ValidatedImage,
+    signer: AgentSigner,
     *,
+    servers: list[str] | None = None,
     client: httpx.AsyncClient | None = None,
+    now: int | None = None,
 ) -> StoredMedia:
-    """Resolve R2 config and store a validated image."""
-    config = await load_r2_config(runtime)
-    return await put_object(config, image, client=client)
+    """Upload to the first Blossom server that returns a valid descriptor."""
+    origins = servers if servers is not None else blossom_servers()
+    attempts: list[dict[str, str]] = []
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=BLOSSOM_UPLOAD_TIMEOUT)
+    try:
+        for server in origins:
+            try:
+                return await put_blossom(server, image, signer, client=http, now=now)
+            except MediaStoreError as exc:
+                logger.info("upload_media: %s", exc)
+                attempts.append({"server": server, "error": str(exc)})
+    finally:
+        if owns_client:
+            await http.aclose()
+    detail = "; ".join(f"{item['server']}: {item['error']}" for item in attempts)
+    raise MediaStoreError(
+        "All Blossom servers failed"
+        + (f" ({detail})" if detail else ""),
+        attempts=attempts,
+    )

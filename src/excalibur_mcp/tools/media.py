@@ -1,9 +1,9 @@
-"""``upload_media`` handler — validate, store on R2, optionally attach to a post.
+"""``upload_media`` handler — validate, upload to Blossom, optionally attach.
 
 The ``@paid_tool`` decorator in ``server.py`` debits before this runs. Every
 failure path here refunds via ``runtime.rollback_debit`` and returns a
-situation dict, so a bad image, missing R2 credentials, a failed PUT, or a
-post the caller does not own never leaves the patron charged.
+situation dict, so a bad image, a missing Nostr agent, a failed Blossom
+upload, or a post the caller does not own never leaves the patron charged.
 """
 
 from __future__ import annotations
@@ -17,12 +17,12 @@ from tollbooth.nostr_publish import _imeta_tag
 
 from excalibur_mcp.db import posts as posts_db
 from excalibur_mcp.media_store import (
-    MediaConfigError,
     MediaStoreError,
     MediaValidationError,
     store_image,
     validate_image,
 )
+from excalibur_mcp.nostr_agent import load_signer
 from excalibur_mcp.nostr_post import validate_doc
 
 logger = logging.getLogger(__name__)
@@ -160,14 +160,24 @@ async def upload(
         await _refund(runtime, tool_id, npub)
         return _fail("tool_input_invalid", str(exc))
 
-    try:
-        stored = await store_image(runtime, image)
-    except MediaConfigError as exc:
+    signer = await load_signer(runtime, npub)
+    if signer is None:
         await _refund(runtime, tool_id, npub)
-        return _fail(exc.error_code, str(exc))
+        return _fail(
+            "nostr_agent_unprovisioned",
+            "No Nostr agent yet. Call provision_nostr_agent first.",
+        )
+
+    try:
+        stored = await store_image(image, signer)
     except MediaStoreError as exc:
         await _refund(runtime, tool_id, npub)
-        return _fail("r2_upload_failed", str(exc))
+        return {
+            "success": False,
+            "error_code": exc.error_code,
+            "error": str(exc),
+            "attempts": exc.attempts,
+        }
 
     imeta_fields = _imeta_fields(
         url=stored.url, mime_type=stored.mime_type, sha256=stored.sha256,

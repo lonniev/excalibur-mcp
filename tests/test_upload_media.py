@@ -1,23 +1,26 @@
-"""upload_media tool: refunds, attach modes, ownership, NIP-92 imeta."""
+"""upload_media tool: refunds, Blossom fallback, attach modes, NIP-92 imeta."""
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import struct
 import zlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pynostr.key import PrivateKey
 from tollbooth.tool_identity import CREATES, capability_uuid
 
 from excalibur_mcp import server
+from excalibur_mcp.media_store import MediaStoreError
+from excalibur_mcp.nostr_agent import FIRST_PARTY_RELAY, AgentSigner
 from excalibur_mcp.tools import media as media_tools
 
 NPUB = "npub1l94pd4qu4eszrl6ek032ftcnsu3tt9a7xvq2zp7eaxeklp6mrpzssmq8pf"
 PID = "11111111-1111-1111-1111-111111111111"
 TOOL = capability_uuid("upload_media")
-PUBLIC = "https://excalibur.tollbooth-dpyc.com"
 
 
 def _png(width: int = 8, height: int = 6) -> bytes:
@@ -39,20 +42,33 @@ def _b64(data: bytes | None = None) -> str:
     return base64.b64encode(data or _png()).decode("ascii")
 
 
-def _runtime() -> SimpleNamespace:
-    return SimpleNamespace(
-        rollback_debit=AsyncMock(),
-        operator_credential_service="excalibur-operator",
-        _load_vault_creds=AsyncMock(return_value=({
-            "r2_account_id": "acct",
-            "r2_access_key_id": "key",
-            "r2_secret_access_key": "secret",
-        }, "")),
+def _signer() -> AgentSigner:
+    key = PrivateKey()
+    return AgentSigner(
+        patron_npub=NPUB,
+        pubkey_hex=key.public_key.hex(),
+        agent_npub=key.public_key.bech32(),
+        relays=(FIRST_PARTY_RELAY,),
+        secret_hex=key.hex(),
     )
 
 
-def _stored_url(sha: str) -> str:
-    return f"{PUBLIC}/media/{sha}.png"
+def _runtime() -> SimpleNamespace:
+    return SimpleNamespace(rollback_debit=AsyncMock())
+
+
+def _stored(png: bytes | None = None, host: str = "cdn.nostrcheck.me"):
+    data = png or _png()
+    sha = hashlib.sha256(data).hexdigest()
+    return SimpleNamespace(
+        url=f"https://{host}/{sha}.png",
+        sha256=sha,
+        mime_type="image/png",
+        size_bytes=len(data),
+        dim="8x6",
+        ext="png",
+        server=f"https://{host}",
+    )
 
 
 # -- registration ------------------------------------------------------------
@@ -88,32 +104,35 @@ async def test_invalid_base64_refunds_the_debit():
 
 
 @pytest.mark.asyncio
-async def test_missing_r2_credentials_refund_the_debit(monkeypatch):
-    from excalibur_mcp.config import get_settings
-
+async def test_missing_nostr_agent_refunds_the_debit():
     rt = _runtime()
-    rt._load_vault_creds = AsyncMock(return_value=({}, ""))
-    for key in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
-        monkeypatch.delenv(key, raising=False)
-    get_settings.cache_clear()
-    out = await media_tools.upload(
-        rt, TOOL, data_base64=_b64(), content_type="image/png", npub=NPUB,
-    )
-    get_settings.cache_clear()
+    with patch.object(media_tools, "load_signer", AsyncMock(return_value=None)):
+        out = await media_tools.upload(
+            rt, TOOL, data_base64=_b64(), content_type="image/png", npub=NPUB,
+        )
     assert out["success"] is False
-    assert out["error_code"] == "r2_unconfigured"
-    assert "R2 is not configured" in out["error"]
+    assert out["error_code"] == "nostr_agent_unprovisioned"
     rt.rollback_debit.assert_awaited_once_with(TOOL, NPUB)
 
 
 @pytest.mark.asyncio
-async def test_r2_put_failure_refunds_the_debit():
+async def test_all_blossom_servers_failing_refunds_the_debit():
     rt = _runtime()
-    with patch.object(media_tools, "store_image", AsyncMock(side_effect=media_tools.MediaStoreError("R2 upload returned 500"))):
+    err = MediaStoreError(
+        "All Blossom servers failed (https://cdn.nostrcheck.me: 503)",
+        attempts=[{"server": "https://cdn.nostrcheck.me", "error": "503"}],
+    )
+    with (
+        patch.object(media_tools, "load_signer", AsyncMock(return_value=_signer())),
+        patch.object(media_tools, "store_image", AsyncMock(side_effect=err)),
+    ):
         out = await media_tools.upload(
             rt, TOOL, data_base64=_b64(), content_type="image/png", npub=NPUB,
         )
-    assert out["success"] is False and out["error_code"] == "r2_upload_failed"
+    assert out["success"] is False
+    assert out["error_code"] == "blossom_upload_failed"
+    assert out["attempts"][0]["server"] == "https://cdn.nostrcheck.me"
+    assert "cdn.nostrcheck.me" in out["error"]
     rt.rollback_debit.assert_awaited_once_with(TOOL, NPUB)
 
 
@@ -121,12 +140,11 @@ async def test_r2_put_failure_refunds_the_debit():
 
 async def _upload_with_store(rt, **kwargs):
     png = _png()
-    sha = __import__("hashlib").sha256(png).hexdigest()
-    stored = SimpleNamespace(
-        url=_stored_url(sha), sha256=sha, mime_type="image/png",
-        size_bytes=len(png), dim="8x6", ext="png", object_key=f"media/{sha}.png",
-    )
-    with patch.object(media_tools, "store_image", AsyncMock(return_value=stored)):
+    stored = _stored(png)
+    with (
+        patch.object(media_tools, "load_signer", AsyncMock(return_value=_signer())),
+        patch.object(media_tools, "store_image", AsyncMock(return_value=stored)),
+    ):
         out = await media_tools.upload(
             rt, TOOL, data_base64=_b64(png), content_type="image/png",
             filename=kwargs.pop("filename", "hero.png"),
@@ -184,8 +202,8 @@ async def test_attach_defaults_to_nostr_image_and_stores_imeta():
 async def test_inline_block1_prepends_the_bare_url_once():
     rt = _runtime()
     png = _png()
-    sha = __import__("hashlib").sha256(png).hexdigest()
-    url = _stored_url(sha)
+    stored = _stored(png)
+    url = stored.url
     doc = {"blocks": [{"text": "hello world", "flags": []}]}
     saved: dict = {}
 
@@ -194,11 +212,8 @@ async def test_inline_block1_prepends_the_bare_url_once():
         saved["text_cache"] = text_cache
         return {"post_id": post_id, "status": "draft"}
 
-    stored = SimpleNamespace(
-        url=url, sha256=sha, mime_type="image/png", size_bytes=len(png),
-        dim="8x6", ext="png", object_key=f"media/{sha}.png",
-    )
     with (
+        patch.object(media_tools, "load_signer", AsyncMock(return_value=_signer())),
         patch.object(media_tools, "store_image", AsyncMock(return_value=stored)),
         patch.object(media_tools.posts_db, "get_post", AsyncMock(return_value={"doc": doc})),
         patch.object(media_tools.posts_db, "update_post", fake_update),
@@ -211,7 +226,6 @@ async def test_inline_block1_prepends_the_bare_url_once():
         text = saved["docs"][0]["blocks"][0]["text"]
         assert text == f"{url}\n\nhello world"
         assert "![" not in text
-        # Second attach of the same URL must not duplicate it.
         doc2 = saved["docs"][0]
         with patch.object(media_tools.posts_db, "get_post", AsyncMock(return_value={"doc": doc2})):
             await media_tools.upload(
@@ -248,7 +262,7 @@ async def test_attach_refuses_a_post_the_caller_does_not_own():
         out, _stored = await _upload_with_store(rt, post_id=PID, attach="nostr_image")
     assert out["success"] is False
     assert out["error_code"] == "post_not_found"
-    assert out["url"]  # the object was stored; the attach failed
+    assert out["url"]
     rt.rollback_debit.assert_awaited_once_with(TOOL, NPUB)
 
 

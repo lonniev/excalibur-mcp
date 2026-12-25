@@ -1,40 +1,36 @@
-"""Image validation, PyMuPDF dimensions, SigV4, and mocked R2 PUTs."""
+"""Image validation, PyMuPDF dimensions, and BUD-02 Blossom uploads."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
+import json
 import struct
 import zlib
-from datetime import datetime, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-from urllib.parse import quote
 
 import fitz
 import httpx
 import pytest
+from pynostr.event import Event
+from pynostr.key import PrivateKey
 
 from excalibur_mcp.config import get_settings
 from excalibur_mcp.media_store import (
-    DEFAULT_PUBLIC_BASE_URL,
-    DEFAULT_R2_BUCKET,
-    MediaConfigError,
+    DEFAULT_BLOSSOM_SERVERS,
+    KIND_BLOSSOM_AUTH,
     MediaStoreError,
     MediaValidationError,
-    R2Config,
+    authorization_header,
+    blossom_servers,
     decode_base64_strict,
     image_dimensions,
-    load_r2_config,
     magic_matches,
-    object_key,
-    public_url,
-    put_object,
-    r2_config_from_mapping,
-    sign_s3_put,
+    put_blossom,
+    sign_upload_auth,
+    store_image,
     validate_image,
 )
+from excalibur_mcp.nostr_agent import FIRST_PARTY_RELAY, AgentSigner
 from excalibur_mcp.x_client import MAX_IMAGE_SIZE_BYTES
 
 # 4x5 lossy WebP produced by ffmpeg; PyMuPDF 2.2 cannot decode WebP, so
@@ -68,16 +64,15 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-def _config(**overrides: str) -> R2Config:
-    values = dict(
-        account_id="acct123",
-        access_key_id="AKIDEXAMPLE",
-        secret_access_key="secret-example-key",
-        bucket_name=DEFAULT_R2_BUCKET,
-        public_base_url=DEFAULT_PUBLIC_BASE_URL,
+def _signer() -> AgentSigner:
+    key = PrivateKey()
+    return AgentSigner(
+        patron_npub=PrivateKey().public_key.bech32(),
+        pubkey_hex=key.public_key.hex(),
+        agent_npub=key.public_key.bech32(),
+        relays=(FIRST_PARTY_RELAY,),
+        secret_hex=key.hex(),
     )
-    values.update(overrides)
-    return R2Config(**values)
 
 
 @pytest.fixture(autouse=True)
@@ -141,119 +136,61 @@ def test_pymupdf_reads_png_pixel_dimensions():
     assert (pix.width, pix.height) == (11, 7)
 
 
-def test_content_addressed_key_and_public_url():
-    digest = "ab" * 32
-    assert object_key(digest, "jpg") == f"media/{digest}.jpg"
-    assert public_url(DEFAULT_PUBLIC_BASE_URL + "/", digest, "webp") == (
-        f"{DEFAULT_PUBLIC_BASE_URL}/media/{digest}.webp"
-    )
+def test_default_blossom_servers_are_the_verified_public_list():
+    assert blossom_servers("") == list(DEFAULT_BLOSSOM_SERVERS)
+    assert DEFAULT_BLOSSOM_SERVERS[0] == "https://cdn.nostrcheck.me"
 
 
-# -- config ------------------------------------------------------------------
-
-def test_missing_r2_credentials_raise_a_clear_error(monkeypatch):
-    monkeypatch.delenv("R2_ACCOUNT_ID", raising=False)
-    monkeypatch.delenv("R2_ACCESS_KEY_ID", raising=False)
-    monkeypatch.delenv("R2_SECRET_ACCESS_KEY", raising=False)
+def test_blossom_servers_env_override(monkeypatch):
+    monkeypatch.setenv("BLOSSOM_SERVERS", "https://blossom.example, https://cdn.example/")
     get_settings.cache_clear()
-    with pytest.raises(MediaConfigError, match="Cloudflare R2 is not configured"):
-        r2_config_from_mapping({})
+    assert blossom_servers() == ["https://blossom.example", "https://cdn.example"]
 
 
-def test_vault_credentials_override_defaults_and_env(monkeypatch):
-    monkeypatch.setenv("R2_ACCOUNT_ID", "from-env")
-    get_settings.cache_clear()
-    cfg = r2_config_from_mapping({
-        "r2_account_id": "from-vault",
-        "r2_access_key_id": "vault-key",
-        "r2_secret_access_key": "vault-secret",
-        "r2_bucket_name": "custom-bucket",
-        "r2_public_base_url": "https://cdn.example.test",
-    })
-    assert cfg.account_id == "from-vault"
-    assert cfg.bucket_name == "custom-bucket"
-    assert cfg.public_base_url == "https://cdn.example.test"
+# -- BUD-02 auth -------------------------------------------------------------
+
+def test_kind_24242_upload_token_tags_and_signature():
+    signer = _signer()
+    sha = "ab" * 32
+    event = sign_upload_auth(signer, sha, now=1_800_000_000)
+    assert event["kind"] == KIND_BLOSSOM_AUTH
+    assert event["content"] == "Upload media"
+    assert event["pubkey"] == signer.pubkey_hex
+    assert event["created_at"] == 1_800_000_000
+    assert ["t", "upload"] in event["tags"]
+    assert ["x", sha] in event["tags"]
+    assert ["expiration", "1800000300"] in event["tags"]
+    assert Event.from_dict(event).verify()
 
 
-def test_env_credentials_are_enough_when_the_vault_is_empty(monkeypatch):
-    monkeypatch.setenv("R2_ACCOUNT_ID", "env-acct")
-    monkeypatch.setenv("R2_ACCESS_KEY_ID", "env-key")
-    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "env-secret")
-    get_settings.cache_clear()
-    cfg = r2_config_from_mapping({})
-    assert cfg.account_id == "env-acct"
-    assert cfg.bucket_name == DEFAULT_R2_BUCKET
-    assert cfg.public_base_url == DEFAULT_PUBLIC_BASE_URL
+def test_authorization_header_is_standard_base64_nostr_event():
+    signer = _signer()
+    event = sign_upload_auth(signer, "cd" * 32, now=1_800_000_000)
+    header = authorization_header(event)
+    assert header.startswith("Nostr ")
+    decoded = json.loads(base64.b64decode(header.split(" ", 1)[1]))
+    assert decoded["id"] == event["id"]
+    assert decoded["sig"] == event["sig"]
+    assert Event.from_dict(decoded).verify()
+
+
+# -- Blossom PUT + fallback --------------------------------------------------
+
+def _descriptor(sha: str, host: str = "cdn.nostrcheck.me") -> dict:
+    return {
+        "url": f"https://{host}/{sha}.png",
+        "sha256": sha,
+        "size": 12,
+        "type": "image/png",
+        "uploaded": 1,
+    }
 
 
 @pytest.mark.asyncio
-async def test_unreadable_vault_is_not_reported_as_unconfigured():
-    runtime = SimpleNamespace(
-        operator_credential_service="excalibur-operator",
-        _load_vault_creds=AsyncMock(return_value=({}, "vault_bootstrapping")),
-    )
-    with pytest.raises(MediaConfigError) as exc:
-        await load_r2_config(runtime)
-    assert exc.value.error_code == "vault_bootstrapping"
-
-
-# -- SigV4 + PUT -------------------------------------------------------------
-
-def _independent_sigv4(config: R2Config, key: str, body: bytes, content_type: str, now: datetime) -> str:
-    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-    date_stamp = now.strftime("%Y%m%d")
-    payload_hash = hashlib.sha256(body).hexdigest()
-    host = config.endpoint_host
-    canonical_uri = "/" + quote(f"{config.bucket_name}/{key}", safe="/-._~")
-    canonical_headers = (
-        f"content-type:{content_type}\n"
-        f"host:{host}\n"
-        f"x-amz-content-sha256:{payload_hash}\n"
-        f"x-amz-date:{amz_date}\n"
-    )
-    signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date"
-    canonical_request = "\n".join(
-        ["PUT", canonical_uri, "", canonical_headers, signed_headers, payload_hash]
-    )
-    scope = f"{date_stamp}/auto/s3/aws4_request"
-    string_to_sign = "\n".join([
-        "AWS4-HMAC-SHA256", amz_date, scope,
-        hashlib.sha256(canonical_request.encode()).hexdigest(),
-    ])
-
-    def _hmac(k: bytes, m: str) -> bytes:
-        return hmac.new(k, m.encode(), hashlib.sha256).digest()
-
-    signing = _hmac(
-        _hmac(_hmac(_hmac(("AWS4" + config.secret_access_key).encode(), date_stamp), "auto"), "s3"),
-        "aws4_request",
-    )
-    return hmac.new(signing, string_to_sign.encode(), hashlib.sha256).hexdigest()
-
-
-def test_sigv4_put_matches_an_independent_signature():
-    png = _png(3, 3)
-    image = validate_image(_b64(png), "image/png")
-    config = _config()
-    now = datetime(2026, 12, 25, 20, 0, 0, tzinfo=timezone.utc)
-    key = object_key(image.sha256, image.ext)
-    url, headers = sign_s3_put(
-        config=config, key=key, body=png, content_type="image/png", now=now,
-    )
-    assert url == f"https://acct123.r2.cloudflarestorage.com/excalibur-media/{key}"
-    assert headers["X-Amz-Date"] == "20261225T200000Z"
-    assert headers["X-Amz-Content-Sha256"] == hashlib.sha256(png).hexdigest()
-    expected = _independent_sigv4(config, key, png, "image/png", now)
-    assert f"Signature={expected}" in headers["Authorization"]
-    assert "Credential=AKIDEXAMPLE/20261225/auto/s3/aws4_request" in headers["Authorization"]
-    assert "SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date" in headers["Authorization"]
-
-
-@pytest.mark.asyncio
-async def test_put_object_uploads_to_the_r2_s3_endpoint():
+async def test_put_blossom_sends_bud02_auth_and_raw_bytes():
     png = _png(4, 4)
     image = validate_image(_b64(png), "image/png")
-    config = _config()
+    signer = _signer()
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -261,31 +198,100 @@ async def test_put_object_uploads_to_the_r2_s3_endpoint():
         seen["method"] = request.method
         seen["headers"] = {k.lower(): v for k, v in request.headers.items()}
         seen["body"] = request.content
-        return httpx.Response(200, text="")
+        return httpx.Response(201, json=_descriptor(image.sha256))
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        stored = await put_object(config, image, client=client)
+        stored = await put_blossom(
+            "https://cdn.nostrcheck.me", image, signer, client=client, now=1_800_000_000,
+        )
 
-    key = object_key(image.sha256, "png")
     assert seen["method"] == "PUT"
-    assert seen["url"] == f"https://acct123.r2.cloudflarestorage.com/excalibur-media/{key}"
+    assert seen["url"] == "https://cdn.nostrcheck.me/upload"
     assert seen["body"] == png
     assert seen["headers"]["content-type"] == "image/png"
-    assert seen["headers"]["authorization"].startswith("AWS4-HMAC-SHA256 ")
-    assert stored.url == f"{DEFAULT_PUBLIC_BASE_URL}/media/{image.sha256}.png"
-    assert stored.object_key == key
+    assert seen["headers"]["x-sha-256"] == image.sha256
+    auth = seen["headers"]["authorization"]
+    assert auth.startswith("Nostr ")
+    event = json.loads(base64.b64decode(auth.split(" ", 1)[1]))
+    assert event["kind"] == 24242
+    assert ["t", "upload"] in event["tags"]
+    assert ["x", image.sha256] in event["tags"]
+    assert Event.from_dict(event).verify()
+    assert stored.url == f"https://cdn.nostrcheck.me/{image.sha256}.png"
+    assert stored.server == "https://cdn.nostrcheck.me"
 
 
 @pytest.mark.asyncio
-async def test_put_object_raises_when_r2_refuses():
-    png = _png(2, 2)
+async def test_store_image_falls_back_when_the_first_server_fails():
+    png = _png(3, 3)
     image = validate_image(_b64(png), "image/png")
+    signer = _signer()
+    hits: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, text="AccessDenied")
+        hits.append(str(request.url))
+        if request.url.host == "cdn.nostrcheck.me":
+            return httpx.Response(503, text="down")
+        return httpx.Response(201, json=_descriptor(image.sha256, "blossom.nostr.build"))
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        with pytest.raises(MediaStoreError, match="403"):
-            await put_object(_config(), image, client=client)
+        stored = await store_image(
+            image, signer,
+            servers=["https://cdn.nostrcheck.me", "https://blossom.nostr.build"],
+            client=client,
+        )
+    assert hits == [
+        "https://cdn.nostrcheck.me/upload",
+        "https://blossom.nostr.build/upload",
+    ]
+    assert stored.server == "https://blossom.nostr.build"
+    assert stored.url.startswith("https://blossom.nostr.build/")
+
+
+@pytest.mark.asyncio
+async def test_store_image_falls_back_on_timeout():
+    png = _png(3, 3)
+    image = validate_image(_b64(png), "image/png")
+    signer = _signer()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "cdn.nostrcheck.me":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, json=_descriptor(image.sha256, "blossom.band"))
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        stored = await store_image(
+            image, signer,
+            servers=["https://cdn.nostrcheck.me", "https://blossom.band"],
+            client=client,
+        )
+    assert stored.server == "https://blossom.band"
+
+
+@pytest.mark.asyncio
+async def test_store_image_rejects_non_https_or_mismatched_sha_then_fails():
+    png = _png(2, 2)
+    image = validate_image(_b64(png), "image/png")
+    signer = _signer()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "a.example":
+            return httpx.Response(201, json={"url": "http://a.example/x.png", "sha256": image.sha256})
+        if request.url.host == "b.example":
+            return httpx.Response(201, json={"url": "https://b.example/x.png", "sha256": "00" * 32})
+        return httpx.Response(201, text="not-json")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(MediaStoreError, match="All Blossom servers failed") as exc:
+            await store_image(
+                image, signer,
+                servers=["https://a.example", "https://b.example", "https://c.example"],
+                client=client,
+            )
+    assert [item["server"] for item in exc.value.attempts] == [
+        "https://a.example", "https://b.example", "https://c.example",
+    ]

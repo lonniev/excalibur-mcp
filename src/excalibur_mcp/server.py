@@ -320,7 +320,7 @@ runtime = OperatorRuntime(
     tool_registry={**STANDARD_IDENTITIES, **TOOL_REGISTRY},
     operator_credential_template=CredentialTemplate(
         service="excalibur-operator",
-        version=5,
+        version=4,
         fields={
             "btcpay_host": FieldSpec(
                 required=True, sensitive=True,
@@ -346,32 +346,12 @@ runtime = OperatorRuntime(
                 required=False, sensitive=True,
                 description="Model-router API key (OpenRouter by default) used to refine post regions and resolve dynamic blocks. Optional — posting works without it.",
             ),
-            "r2_account_id": FieldSpec(
-                required=False, sensitive=False,
-                description="Cloudflare account ID for the R2 bucket that stores upload_media images. Optional — posting works without it.",
-            ),
-            "r2_access_key_id": FieldSpec(
-                required=False, sensitive=True,
-                description="Cloudflare R2 S3-compatible access key ID for upload_media.",
-            ),
-            "r2_secret_access_key": FieldSpec(
-                required=False, sensitive=True,
-                description="Cloudflare R2 S3-compatible secret access key for upload_media.",
-            ),
-            "r2_bucket_name": FieldSpec(
-                required=False, sensitive=False, default="excalibur-media",
-                description="R2 bucket name for upload_media (default: excalibur-media).",
-            ),
-            "r2_public_base_url": FieldSpec(
-                required=False, sensitive=False, default="https://excalibur.tollbooth-dpyc.com",
-                description="Public origin that serves /media/<sha256>.<ext> (default: https://excalibur.tollbooth-dpyc.com).",
-            ),
             # Durable long-runner secrets (optional): when present, the 90–210s
             # dynamic-block resolve offloads to detached Prefect compute instead
             # of the recycling front. Normal operator secrets — wheel-owned defs.
             **LONGRUNNER_CREDENTIAL_FIELDS,
         },
-        description="BTCPay Lightning payment + X OAuth2 app credentials (+ optional LLM, R2 media, durable long-runner)",
+        description="BTCPay Lightning payment + X OAuth2 app credentials (+ optional durable long-runner)",
     ),
     oauth_provider=OAuthProviderConfig(
         authorize_url="https://x.com/i/oauth2/authorize",
@@ -857,9 +837,10 @@ async def upload_media(
 ) -> dict:
     """Upload a JPEG, PNG, GIF, or WebP image and get a public HTTPS URL.
 
-    The bytes are stored on Cloudflare R2 under a content-addressed key, so
-    uploading the same image twice returns the same URL. The public address is
-    ``https://excalibur.tollbooth-dpyc.com/media/<sha256>.<ext>``.
+    The bytes are uploaded to a public Blossom server (BUD-02) signed by your
+    Nostr agent, so no bucket or operator media credentials are required.
+    Call ``provision_nostr_agent`` first. Uploading the same image twice
+    returns a content-addressed URL for those bytes.
 
     When ``post_id`` is set, the image is attached to that stored post (you
     must own it). ``attach`` is ``nostr_image`` (default), ``inline_block1``,
