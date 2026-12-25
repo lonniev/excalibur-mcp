@@ -2,15 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ChevronDown, ChevronRight, Eye, ExternalLink, Image, Loader2, MapPin, MessageCircle,
-  MessageSquare, Radar, Reply, Search, Sparkles, Users, X,
+  MessageSquare, Radar, Reply, Save, Search, Sparkles, Users, X,
 } from "lucide-react";
 import {
   deleteConversationQuery, findConversations, listConversationQueries, listConversations,
-  OAUTH_NEEDED_CODES, purgeConversationQuery, setConversationStatus,
+  OAUTH_NEEDED_CODES, purgeConversationQuery, saveConversationQuery, setConversationStatus,
   type ConversationQueryRow, type ConversationRow, type ConversationStatus,
 } from "../lib/mcp";
 import { formatDateTime, localDateFilterBounds, type SortDir } from "@tollbooth-dpyc/web";
 import {
+  InfoTip,
   PageControls,
   QuoteScroller,
   SortHeader,
@@ -31,7 +32,8 @@ import {
 import { QUOTES } from "../lib/quotes";
 import { quoteStyles } from "../lib/quoteStyles";
 import {
-  ALL_LEADS, compactCount, leadChannel, listChannelOf, MAX_CLAUSE, normalizePgTimestamp, runSummary, scoreTone, signalTitle,
+  ALL_LEADS, compactCount, leadChannel, listChannelOf, MAX_CLAUSE, normalizePgTimestamp, queryChannelOf,
+  runSummary, savedQueryDirty, scoreTone, signalTitle,
   searchChannelOf, sourceNames, STATUSES, viewStatuses, type LeadsView,
 } from "../lib/conversationsPresentation";
 import { shortenKey, type ChannelId } from "../lib/channels";
@@ -86,6 +88,8 @@ export default function ConversationsPage() {
   const [statuses, setStatuses] = useState<ConversationStatus[]>(viewStatuses(ALL_LEADS));
   const [queries, setQueries] = useState<ConversationQueryRow[]>([]);
   const [adhoc, setAdhoc] = useState("");
+  const [selectedQueryId, setSelectedQueryId] = useState("");
+  const [savingQuery, setSavingQuery] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<string | null>(null);
   const [needsXConnect, setNeedsXConnect] = useState(false);
@@ -169,12 +173,32 @@ export default function ConversationsPage() {
     return true;
   }
 
+  function loadSaved(q: ConversationQueryRow) {
+    setSelectedQueryId(q.id);
+    setAdhoc(q.query);
+    setSearchSel(new Set<ChannelId>([queryChannelOf(q.channel)]));
+    show({ kind: "query", queryId: q.id });
+  }
+
+  function selectSaved(id: string) {
+    if (!id) {
+      setSelectedQueryId("");
+      show(ALL_LEADS);
+      return;
+    }
+    const q = queries.find((row) => row.id === id);
+    if (q) loadSaved(q);
+  }
+
   async function runSaved(q: ConversationQueryRow) {
+    loadSaved(q);
     setRunningId(q.id);
     setError(null);
     setLastRun(null);
     try {
-      const r = await findConversations({ queryId: q.id, channel: q.channel === "x" ? "x" : "nostr" });
+      // Radar re-runs the saved row as stored, and the query bar now shows
+      // that same text and channel so the patron can see what ran.
+      const r = await findConversations({ queryId: q.id, channel: queryChannelOf(q.channel) });
       if (handleRunResult(r)) {
         show({ kind: "query", queryId: q.id, runId: r.run_id });
         await refreshQueries();
@@ -189,16 +213,66 @@ export default function ConversationsPage() {
   async function runAdhoc() {
     const q = adhoc.trim();
     if (!q) return;
-    setRunningId("adhoc");
+    const channel = searchChannelOf(searchSel);
+    const saved = queries.find((row) => row.id === selectedQueryId);
+    const reuseSaved = !!saved && saved.query.trim() === q;
+    setRunningId(reuseSaved && saved ? saved.id : "adhoc");
     setError(null);
     setLastRun(null);
     try {
-      const r = await findConversations({ query: q, channel: searchChannelOf(searchSel) });
-      if (handleRunResult(r) && r.run_id) show({ kind: "run", runId: r.run_id, label: q });
+      // The query bar's channel is the run target. A saved id is reused only
+      // when the text still matches, so watermarks apply; the bar channel
+      // always wins over the stored channel.
+      const r = reuseSaved && saved
+        ? await findConversations({ queryId: saved.id, channel })
+        : await findConversations({ query: q, channel });
+      if (handleRunResult(r)) {
+        if (reuseSaved && saved) show({ kind: "query", queryId: saved.id, runId: r.run_id });
+        else if (r.run_id) show({ kind: "run", runId: r.run_id, label: q });
+        if (reuseSaved) await refreshQueries();
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setRunningId(null);
+    }
+  }
+
+  async function saveSelected() {
+    const saved = queries.find((row) => row.id === selectedQueryId);
+    const text = adhoc.trim();
+    if (!saved || !text) return;
+    setSavingQuery(true);
+    setError(null);
+    try {
+      const r = await saveConversationQuery({
+        id: saved.id, query: text, channel: searchChannelOf(searchSel),
+      });
+      if (r.error || r.success === false || !r.query) {
+        setError(r.message || r.error || t("ui.conversationQueryEditor.failed"));
+        return;
+      }
+      await refreshQueries();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingQuery(false);
+    }
+  }
+
+  async function toggleSavedChannel(q: ConversationQueryRow) {
+    const next = queryChannelOf(q.channel) === "x" ? "nostr" : "x";
+    setError(null);
+    try {
+      const r = await saveConversationQuery({ id: q.id, channel: next });
+      if (r.error || r.success === false || !r.query) {
+        setError(r.message || r.error || t("ui.conversationQueryEditor.failed"));
+        return;
+      }
+      if (selectedQueryId === q.id) setSearchSel(new Set<ChannelId>([next]));
+      await refreshQueries();
+    } catch (e) {
+      setError((e as Error).message);
     }
   }
 
@@ -220,6 +294,7 @@ export default function ConversationsPage() {
     try {
       await deleteConversationQuery(q.id);
       if (view.kind === "query" && view.queryId === q.id) show(ALL_LEADS);
+      if (selectedQueryId === q.id) setSelectedQueryId("");
       if (editing?.id === q.id) setEditing(null);
       await refreshQueries();
     } catch (err) {
@@ -241,6 +316,9 @@ export default function ConversationsPage() {
 
   const running = runningId !== null;
   const viewQuery = view.kind === "query" ? queries.find((q) => q.id === view.queryId) : undefined;
+  const selectedQuery = queries.find((q) => q.id === selectedQueryId);
+  const barChannel = searchChannelOf(searchSel);
+  const dirty = !!selectedQuery && savedQueryDirty(selectedQuery, adhoc, barChannel);
   const viewLabel = view.kind === "query" ? viewQuery?.name ?? t("ui.conversationsPage.queryFallback") : view.kind === "run" ? t("ui.conversationsPage.runLabel", { label: view.label }) : "";
 
   return (
@@ -276,7 +354,7 @@ export default function ConversationsPage() {
             // A query the patron just wrote is a question they want answered now;
             // saving without running left them staring at "no leads match".
             if (isNew) await runSaved(saved);
-            else show({ kind: "query", queryId: saved.id });
+            else loadSaved(saved);
           }}
           onDelete={editing.id ? () => removeQuery(editing) : undefined}
         />
@@ -284,42 +362,61 @@ export default function ConversationsPage() {
 
       <ConversationQueriesPanel
         queries={queries}
-        selected={view.kind === "query" ? view.queryId : ""}
+        selected={selectedQueryId}
         runningId={runningId}
-        onSelect={(id) => show(id ? { kind: "query", queryId: id } : ALL_LEADS)}
+        onSelect={selectSaved}
         onRun={runSaved}
         onEdit={setEditing}
         onDelete={removeQuery}
         onPurge={purgeQuery}
         onNew={() => setEditing(emptyQuery())}
+        onToggleChannel={toggleSavedChannel}
       />
 
-      <div className="mb-3 flex flex-wrap items-center gap-3">
+      <div className="mb-2 flex flex-wrap items-center gap-3">
         <ChannelFilter
           selected={searchSel}
           onToggle={(id) => setSearchSel(new Set<ChannelId>([id]))}
           disabled={runningId !== null}
+          label={t("ui.conversationsPage.searchOn")}
+          testId="query-channel-filter"
+          hint={t("ui.conversationsPage.searchOnHint")}
         />
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <input
+          data-testid="query-input"
           value={adhoc}
           onChange={(e) => setAdhoc(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !running && adhoc.trim()) runAdhoc(); }}
-          placeholder={searchChannelOf(searchSel) === "x" ? t("ui.conversationsPage.adhocPlaceholder") : t("ui.conversationsPage.adhocPlaceholderNostr")}
-          maxLength={searchChannelOf(searchSel) === "x" ? MAX_CLAUSE : 500}
+          placeholder={t("ui.conversationsPage.adhocPlaceholder")}
+          maxLength={barChannel === "x" ? MAX_CLAUSE : 500}
           className="min-w-72 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
         />
+        <InfoTip text={t("ui.conversationsPage.queryGrammarTip")} />
         <button
+          data-testid="query-run"
           onClick={runAdhoc}
           disabled={running || !adhoc.trim()}
           className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500 disabled:opacity-40"
-          title={searchChannelOf(searchSel) === "x" ? t("ui.conversationsPage.adhocTitle") : t("ui.conversationsPage.adhocTitleNostr")}
+          title={barChannel === "x" ? t("ui.conversationsPage.adhocTitle") : t("ui.conversationsPage.adhocTitleNostr")}
         >
-          {runningId === "adhoc" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
+          {runningId === "adhoc" || (selectedQuery && runningId === selectedQuery.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           {t("ui.conversationsPage.run")}
         </button>
+        {dirty && (
+          <button
+            data-testid="query-save"
+            onClick={saveSelected}
+            disabled={savingQuery || running || !adhoc.trim()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500 px-3 py-1.5 text-sm text-amber-700 hover:bg-amber-50 disabled:opacity-40 dark:text-amber-300 dark:hover:bg-amber-500/10"
+            title={t("ui.conversationsPage.saveSelected")}
+          >
+            {savingQuery ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            {t("ui.conversationsPage.save")}
+          </button>
+        )}
         {lastRun && <span className="text-xs text-stone-500 dark:text-zinc-400">{lastRun}</span>}
       </div>
 
@@ -334,6 +431,9 @@ export default function ConversationsPage() {
             });
             setPage(0);
           }}
+          label={t("ui.conversationsPage.filterLeads")}
+          testId="list-channel-filter"
+          hint={t("ui.conversationsPage.filterLeadsHint")}
         />
       </div>
 

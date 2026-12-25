@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from excalibur_mcp import conversation_scoring as scoring
+from excalibur_mcp import query_grammar
 from excalibur_mcp.channels import CHANNEL_NOSTR, CHANNEL_X
 from excalibur_mcp.nostr_agent import FIRST_PARTY_RELAY, publish_relays
 from excalibur_mcp.nostr_query import query_events, unique_relays
@@ -98,7 +99,8 @@ def parse_profile(event: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def nip50_filters(query: str, *, limit: int, since: int | None) -> list[dict[str, Any]]:
-    filt: dict[str, Any] = {"kinds": [KIND_NOTE], "search": query, "limit": limit}
+    search = query_grammar.nip50_search(query) or query
+    filt: dict[str, Any] = {"kinds": [KIND_NOTE], "search": search, "limit": limit}
     if since:
         filt["since"] = int(since)
     return [filt]
@@ -106,7 +108,7 @@ def nip50_filters(query: str, *, limit: int, since: int | None) -> list[dict[str
 
 def fallback_filters(query: str, *, limit: int, since: int | None) -> list[dict[str, Any]]:
     filters: list[dict[str, Any]] = []
-    tags = scoring.query_hashtags(query)
+    tags = query_grammar.positive_hashtags(query)
     if tags:
         filt: dict[str, Any] = {"kinds": [KIND_NOTE], "#t": tags, "limit": limit}
         if since:
@@ -184,7 +186,7 @@ class XLeadProvider:
     ) -> dict[str, Any]:
         from excalibur_mcp.x_client import XAPIError
 
-        effective = scoring.compose_query(query_text, own_id, use_defaults)
+        effective = scoring.compose_query(query_grammar.to_x_search(query_text), own_id, use_defaults)
         tweets: list[dict[str, Any]] = []
         users: dict[str, dict[str, Any]] = {}
         posts_read = 0
@@ -244,8 +246,11 @@ class NostrLeadProvider:
     ) -> dict[str, Any]:
         cap = max(10, min(300, int(max_posts)))
         search_relays = unique_relays(relays, PUBLIC_SEARCH_RELAYS)
-        events = await query_events(nip50_filters(query_text, limit=cap, since=since_ts), search_relays)
-        used_nip50 = bool(events)
+        events: list[dict[str, Any]] = []
+        used_nip50 = False
+        if query_grammar.nip50_search(query_text):
+            events = await query_events(nip50_filters(query_text, limit=cap, since=since_ts), search_relays)
+            used_nip50 = bool(events)
         if not events:
             events = await query_events(
                 fallback_filters(query_text, limit=cap, since=since_ts), relays,
@@ -264,8 +269,8 @@ class NostrLeadProvider:
                 skipped_own += 1
                 continue
             tags = [t.lower() for t in _tag_values(ev, "t")]
-            if not scoring.note_matches_query(
-                str(ev.get("content") or ""), tags, query_text,
+            if not query_grammar.matches(
+                query_text, str(ev.get("content") or ""), tags,
             ):
                 continue
             kept_events.append(ev)

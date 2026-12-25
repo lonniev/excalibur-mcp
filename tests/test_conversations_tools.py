@@ -118,11 +118,14 @@ async def test_find_rejects_question_mark_and_control_chars():
     'microconf and "small business"',
     "microconf AND monetization",
 ])
-async def test_find_rejects_bare_and_before_touching_x(q):
+async def test_find_rewrites_explicit_and_before_x_search(q):
     client = FakeClient()
-    with pytest.raises(ValueError, match="'and'"):
-        await _find(client, query=q)
-    assert client.calls == []
+    out, _, _ = await _find(client, query=q)
+    assert out["success"] is True
+    sent = client.calls[0]["query"]
+    tokens = sent.replace("(", " ").replace(")", " ").split()
+    assert "AND" not in tokens and "and" not in tokens
+    assert "microconf" in sent
 
 
 @pytest.mark.asyncio

@@ -1,12 +1,12 @@
 import { Eraser, Loader2, Pencil, Plus, Radar, Shield, ShieldOff, Trash2 } from "lucide-react";
 import type { ConversationQueryRow } from "../lib/mcp";
-import { lastRunLabel } from "../lib/conversationsPresentation";
+import { lastRunLabel, queryChannelOf } from "../lib/conversationsPresentation";
 import { useT } from "../i18n";
 
 /// The patron's saved-query catalog: one row each, with Search again / Edit /
-/// Purge / Delete. Selecting a row shows every lead that query has found.
+/// Purge / Delete. Selecting a row loads that query into the search bar.
 export default function ConversationQueriesPanel({
-  queries, selected, runningId, onSelect, onRun, onEdit, onDelete, onPurge, onNew,
+  queries, selected, runningId, onSelect, onRun, onEdit, onDelete, onPurge, onNew, onToggleChannel,
 }: {
   queries: ConversationQueryRow[];
   selected: string;
@@ -17,6 +17,7 @@ export default function ConversationQueriesPanel({
   onDelete: (q: ConversationQueryRow) => void;
   onPurge: (q: ConversationQueryRow) => void;
   onNew: () => void;
+  onToggleChannel: (q: ConversationQueryRow) => void;
 }) {
   const t = useT();
   return (
@@ -42,9 +43,11 @@ export default function ConversationQueriesPanel({
               const on = q.id === selected;
               const running = runningId === q.id;
               const tuned = Object.keys(q.weights ?? {}).length;
+              const channel = queryChannelOf(q.channel);
               return (
                 <tr
                   key={q.id}
+                  data-testid={`saved-query-${q.id}`}
                   onClick={() => onSelect(on ? "" : q.id)}
                   className={`cursor-pointer border-b border-stone-100 last:border-0 dark:border-zinc-900 ${
                     on ? "bg-amber-50 dark:bg-amber-500/10" : "hover:bg-stone-50 dark:hover:bg-zinc-900/60"
@@ -53,9 +56,15 @@ export default function ConversationQueriesPanel({
                 >
                   <td className="px-3 py-2 align-top font-medium whitespace-nowrap text-stone-800 dark:text-zinc-200">
                     {q.name}
-                    <span className="ml-1.5 rounded-full border border-stone-300 px-1.5 text-[10px] uppercase text-stone-500 dark:border-zinc-700 dark:text-zinc-400">
-                      {q.channel === "x" ? "X" : "Nostr"}
-                    </span>
+                    <button
+                      type="button"
+                      data-testid={`saved-query-channel-${q.id}`}
+                      onClick={(e) => { e.stopPropagation(); onToggleChannel(q); }}
+                      title={t("ui.conversationQueriesPanel.toggleChannel")}
+                      className="ml-1.5 rounded-full border border-stone-300 px-1.5 text-[10px] uppercase text-stone-500 hover:border-amber-500 hover:text-amber-700 dark:border-zinc-700 dark:text-zinc-400 dark:hover:text-amber-300"
+                    >
+                      {channel === "x" ? "X" : "Nostr"}
+                    </button>
                     {tuned > 0 && (
                       <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 text-[10px] text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
                         {t("ui.conversationQueriesPanel.tuned", { n: tuned })}

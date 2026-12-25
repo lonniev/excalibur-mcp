@@ -9,24 +9,29 @@ import { CHANNELS, type ChannelId } from "../lib/channels";
 import { useT } from "../i18n";
 
 export default function ChannelFilter({
-  selected, onToggle, disabled = false,
+  selected, onToggle, disabled = false, label, testId = "channel-filter", hint,
 }: {
   selected: ReadonlySet<ChannelId>;
   onToggle: (id: ChannelId) => void;
   disabled?: boolean;
+  /** Overrides the default "Channels" heading so two rows on one page stay distinct. */
+  label?: string;
+  testId?: string;
+  hint?: string;
 }) {
   const t = useT();
   const none = selected.size === 0;
+  const heading = label ?? t("ui.channelFilter.label");
 
   return (
     <div
       className="flex flex-wrap items-center gap-2"
-      data-testid="channel-filter"
+      data-testid={testId}
       role="group"
-      aria-label={t("ui.channelFilter.label")}
+      aria-label={heading}
     >
       <span className="font-mono text-[11px] uppercase tracking-widest text-stone-500 dark:text-zinc-500">
-        {t("ui.channelFilter.label")}
+        {heading}
       </span>
       {CHANNELS.map((c) => {
         const on = selected.has(c.id);
@@ -49,7 +54,10 @@ export default function ChannelFilter({
           </button>
         );
       })}
-      {none && (
+      {hint && (
+        <span className="text-[11px] text-stone-400 dark:text-zinc-500">{hint}</span>
+      )}
+      {!hint && none && (
         <span className="text-[11px] text-stone-400 dark:text-zinc-500">
           {t("ui.channelFilter.allHint")}
         </span>
