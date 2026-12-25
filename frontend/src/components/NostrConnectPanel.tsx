@@ -16,6 +16,7 @@ import {
   type NostrAgentIdentity,
 } from "../lib/mcp";
 import { shortenKey } from "../lib/channels";
+import { readAgenticPayLud16 } from "../lib/agenticPayLud16";
 import { useT } from "../i18n";
 
 const input =
@@ -66,6 +67,8 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
   const [displayName, setDisplayName] = useState("");
   const [about, setAbout] = useState("");
   const [nip05, setNip05] = useState("");
+  const [lud16, setLud16] = useState("");
+  const [agenticPayLud16, setAgenticPayLud16] = useState<string | null>(null);
   const [relays, setRelays] = useState("");
   const [busy, setBusy] = useState<"save" | "rotate" | null>(null);
   const [error, setError] = useState("");
@@ -77,6 +80,7 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
     setDisplayName(a.display_name ?? "");
     setAbout(a.about ?? "");
     setNip05(a.nip05 ?? "");
+    setLud16(a.lud16 ?? "");
     // The stored list always leads with the first-party relay; show only the extras.
     setRelays((a.relays ?? []).filter((r) => r !== "wss://relay.tollbooth-dpyc.org").join("\n"));
   }
@@ -101,6 +105,8 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
 
   useEffect(() => {
     void load();
+    // Best-effort: suggest the wallet's Lightning address from Agentic Pay, silently.
+    void readAgenticPayLud16().then(setAgenticPayLud16);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -117,6 +123,7 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
         displayName: displayName.trim(),
         about: about.trim(),
         nip05: nip05.trim(),
+        lud16: lud16.trim(),
         relays: extra,
         rotate,
       });
@@ -256,6 +263,36 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
             placeholder="your-agent@tollbooth-dpyc.org"
             className={`${input} font-mono`}
           />
+        </div>
+        <div className="sm:col-span-2">
+          <label className={label} htmlFor="nostr-agent-lud16">
+            {t("ui.nostrConnectPanel.lud16")}
+            <InfoTip text={t("ui.nostrConnectPanel.lud16Tip")} />
+          </label>
+          <input
+            id="nostr-agent-lud16"
+            value={lud16}
+            onChange={(e) => setLud16(e.target.value)}
+            placeholder="you@getalby.com"
+            autoComplete="off"
+            spellCheck={false}
+            className={`${input} font-mono`}
+          />
+          {agenticPayLud16 && agenticPayLud16.toLowerCase() !== lud16.trim().toLowerCase() && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-zinc-400">
+              <span>
+                ⚡ {t("ui.nostrConnectPanel.lud16FromAgenticPay")}{" "}
+                <code className="font-mono text-stone-800 dark:text-zinc-200">{agenticPayLud16}</code>
+              </span>
+              <button
+                type="button"
+                onClick={() => setLud16(agenticPayLud16)}
+                className="rounded-md border border-amber-400/60 px-2 py-0.5 text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-500/10"
+              >
+                {t("ui.nostrConnectPanel.lud16UseAgenticPay")}
+              </button>
+            </div>
+          )}
         </div>
         <div className="sm:col-span-2">
           <label className={label} htmlFor="nostr-agent-about">{t("ui.nostrConnectPanel.about")}</label>

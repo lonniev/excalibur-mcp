@@ -281,6 +281,8 @@ export interface NostrAgentIdentity {
   agent_npub?: string;
   agent_pubkey_hex?: string;
   nip05?: string | null;
+  /// Lightning address (NIP-57 lud16) readers zap, published in the kind-0 profile.
+  lud16?: string | null;
   display_name?: string | null;
   about?: string | null;
   picture?: string | null;
@@ -301,6 +303,8 @@ export interface ProvisionNostrAgentOpts {
   displayName?: string;
   about?: string;
   nip05?: string;
+  /// Lightning address for zaps. "" clears it; omit to keep the stored one.
+  lud16?: string;
   picture?: string;
   /// Extra wss:// relays; replaces the stored extras when given.
   relays?: string[];
@@ -337,6 +341,7 @@ export async function provisionNostrAgent(opts: ProvisionNostrAgentOpts): Promis
   if (opts.displayName !== undefined) args.display_name = opts.displayName;
   if (opts.about !== undefined) args.about = opts.about;
   if (opts.nip05 !== undefined) args.nip05 = opts.nip05;
+  if (opts.lud16 !== undefined) args.lud16 = opts.lud16;
   if (opts.picture !== undefined) args.picture = opts.picture;
   if (opts.relays !== undefined) args.relays = opts.relays;
   if (opts.rotate) args.rotate = true;

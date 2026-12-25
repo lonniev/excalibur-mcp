@@ -663,6 +663,7 @@ async def provision_nostr_agent(
     picture: str = "",
     relays: list[str] | None = None,
     rotate: bool = False,
+    lud16: str | None = None,
     npub: PatronNpub = "",
 ) -> dict:
     """Create or refresh YOUR labeled Nostr agent — the bot npub that signs your Nostr posts.
@@ -677,7 +678,7 @@ async def provision_nostr_agent(
 
     Calling again keeps the same key and republishes the profile and relay list
     with whatever you changed (an empty argument keeps the stored value,
-    except ``nip05``: omit it to keep the stored NIP-05, pass "" to clear it).
+    except ``nip05`` and ``lud16``: omit them to keep the stored value, pass "" to clear it).
     ``rotate=true`` mints a NEW key and revokes the old one on the first-party relay.
 
     The private key is never returned. The response carries ``agent_npub`` and
@@ -686,7 +687,10 @@ async def provision_nostr_agent(
     registered live in https://tollbooth-dpyc.org/.well-known/nostr.json
     (``nip05_registration``; a name another pubkey holds is refused), and
     changing or clearing it frees the old name. A NIP-05 on any other domain
-    must be listed by that domain's own nostr.json. The fare is refunded when
+    must be listed by that domain's own nostr.json. ``lud16`` is the Lightning
+    address (e.g. ``you@getalby.com``) published in the kind-0 profile so
+    readers can zap the agent's posts from Nostr clients such as 0xchat, Primal,
+    or Damus; it is returned as ``lud16``. The fare is refunded when
     no relay accepted either announcement.
 
     Args:
@@ -696,13 +700,14 @@ async def provision_nostr_agent(
         picture: Optional avatar URL.
         relays: Optional extra wss:// relays (replaces the stored extras).
         rotate: Mint a new key instead of reusing the stored one.
+        lud16: Optional Lightning address for zaps, e.g. you@getalby.com. Omit to keep, "" to clear.
     """
     from excalibur_mcp import nostr_agent
 
     result = await nostr_agent.provision(
         runtime, npub,
         display_name=display_name or None, about=about or None, nip05=nip05,
-        picture=picture or None, relays=relays, rotate=rotate,
+        picture=picture or None, relays=relays, rotate=rotate, lud16=lud16,
     )
     if not (result["profile"]["accepted"] or result["relay_list"]["accepted"]):
         # The identity is stored, but no relay holds it — no reach delivered.
@@ -715,7 +720,7 @@ async def provision_nostr_agent(
 async def get_nostr_agent(npub: PatronNpub = "") -> dict:
     """Read your Nostr agent's public identity (free).
 
-    Returns ``{provisioned: true, agent_npub, agent_pubkey_hex, nip05,
+    Returns ``{provisioned: true, agent_npub, agent_pubkey_hex, nip05, lud16,
     display_name, about, picture, relays, profile_event_id, relay_list_event_id}``
     or ``{provisioned: false}`` before ``provision_nostr_agent`` has run. Never
     returns key material.
