@@ -52,13 +52,14 @@ CREATE INDEX IF NOT EXISTS posts_due_idx ON posts (status, publish_at)
 CREATE INDEX IF NOT EXISTS posts_template_idx ON posts (npub, template_id)
     WHERE template_id IS NOT NULL;
 
--- Append-only X post metrics (non_public / organic). Available only ~30 days
--- after authorship under user-context OAuth — the harvest store is the durable
--- time-series. Never upsert.
+-- Append-only post metrics. X non_public / organic fields are available only
+-- ~30 days after authorship; Nostr counts are relay queries at the same
+-- cadence. Never upsert. `channel` is x|nostr; `tweet_id` is set on X rows
+-- and NULL on Nostr rows (`native_id` holds the tweet id or Nostr event id).
 CREATE TABLE IF NOT EXISTS post_metrics_snapshot (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     post_id              UUID NOT NULL,
-    tweet_id             TEXT NOT NULL,
+    tweet_id             TEXT,
     npub                 TEXT NOT NULL,
     captured_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     t_offset             INT NOT NULL DEFAULT 0,
@@ -74,7 +75,12 @@ CREATE TABLE IF NOT EXISTS post_metrics_snapshot (
     snippet_ids          JSONB NOT NULL DEFAULT '[]',
     voice_id             TEXT,
     cadence_key          TEXT,
-    raw                  JSONB
+    raw                  JSONB,
+    channel              TEXT NOT NULL DEFAULT 'x',
+    native_id            TEXT,
+    reactions            INT,
+    zaps_count           INT,
+    zaps_sats            BIGINT
 );
 
 CREATE INDEX IF NOT EXISTS post_metrics_owner_post_idx
@@ -87,7 +93,7 @@ CREATE INDEX IF NOT EXISTS post_metrics_tweet_idx
 CREATE TABLE IF NOT EXISTS metrics_harvest_job (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     post_id         UUID NOT NULL,
-    tweet_id        TEXT NOT NULL,
+    tweet_id        TEXT,
     npub            TEXT NOT NULL,
     cadence_key     TEXT NOT NULL,
     due_at          TIMESTAMPTZ NOT NULL,
@@ -100,11 +106,13 @@ CREATE TABLE IF NOT EXISTS metrics_harvest_job (
     last_attempt_at TIMESTAMPTZ,
     last_error      TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    channel         TEXT NOT NULL DEFAULT 'x',
+    native_id       TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS metrics_harvest_post_cadence_uniq
-    ON metrics_harvest_job (post_id, cadence_key);
+CREATE UNIQUE INDEX IF NOT EXISTS metrics_harvest_post_channel_cadence_uniq
+    ON metrics_harvest_job (post_id, channel, cadence_key);
 
 CREATE INDEX IF NOT EXISTS metrics_harvest_due_idx
     ON metrics_harvest_job (due_at)

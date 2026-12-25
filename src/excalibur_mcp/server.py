@@ -2000,6 +2000,7 @@ async def harvest_metrics(
         str,
         Field(description="Optional dead-letter job UUID to requeue before the sweep."),
     ] = "",
+    channel: str = "",
 ) -> dict:
     """Operator-only: one cadence-aware metrics harvest sweep.
 
@@ -2017,6 +2018,7 @@ async def harvest_metrics(
         capability_uuid("harvest_metrics"),
         npub=npub,
         requeue_dead_id=requeue_dead_id or "",
+        channel=channel or "",
     )
 
 
@@ -2025,6 +2027,7 @@ async def harvest_metrics(
 async def get_post_metrics(
     post_id: Annotated[str, Field(description="The post UUID whose snapshot series to return.")],
     npub: PatronNpub = "",
+    channel: str = "",
 ) -> dict:
     """Patron: raw metrics snapshot series for one owned post.
 
@@ -2039,6 +2042,7 @@ async def get_post_metrics(
         capability_uuid("get_post_metrics"),
         post_id=post_id,
         npub=npub,
+        channel=channel or "",
     )
 
 
@@ -2046,6 +2050,7 @@ async def get_post_metrics(
 @runtime.paid_tool(capability_uuid("post_performance"), catch_errors=True)
 async def post_performance(
     npub: PatronNpub = "",
+    channel: str = "",
 ) -> dict:
     """Patron: derived reach scores across your harvested post corpus.
 
@@ -2061,6 +2066,7 @@ async def post_performance(
         runtime,
         capability_uuid("post_performance"),
         npub=npub,
+        channel=channel or "",
     )
 
 
@@ -2068,6 +2074,7 @@ async def post_performance(
 @runtime.paid_tool(capability_uuid("post_performance_infographic"), catch_errors=True)
 async def post_performance_infographic(
     npub: PatronNpub = "",
+    channel: str = "",
 ) -> dict:
     """Patron: SVG infographic of post performance (gold-steel theme).
 
@@ -2080,6 +2087,7 @@ async def post_performance_infographic(
         runtime,
         capability_uuid("post_performance_infographic"),
         npub=npub,
+        channel=channel or "",
     )
 
 

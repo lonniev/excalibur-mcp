@@ -1,0 +1,144 @@
+"""Read Nostr events from relays with a NIP-01 REQ.
+
+Publishing already fans out through the wheel. Harvest and later lead search
+need the matching read: ask several relays, keep every authentic event once,
+and treat a timeout or a dead relay as an empty answer from that relay rather
+than a failed sweep.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+from tollbooth.relay_fanout import fan_out
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT = 6.0
+_FANOUT_DEADLINE = 8.0
+
+
+def _event_id(ev: object) -> str | None:
+    if not isinstance(ev, dict):
+        return None
+    eid = ev.get("id")
+    if isinstance(eid, str) and len(eid) == 64:
+        return eid.lower()
+    return None
+
+
+def authentic_event(ev: object) -> dict[str, Any] | None:
+    """Return ``ev`` when it is a signed Nostr event, else ``None``.
+
+    Relays can return anything. An event counts only when its id and Schnorr
+    signature verify, so one bad relay cannot inflate a harvest.
+    """
+    eid = _event_id(ev)
+    if eid is None or not isinstance(ev, dict):
+        return None
+    try:
+        from pynostr.event import Event  # type: ignore[import-untyped]
+
+        parsed = Event.from_dict(ev)
+        if parsed.id != eid:
+            # Some relays send mixed-case ids; compare the recomputed id.
+            if (parsed.id or "").lower() != eid:
+                return None
+        if not parsed.verify():
+            return None
+    except Exception:  # noqa: BLE001 — a malformed event is simply dropped
+        return None
+    return ev
+
+
+def dedupe_events(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the first copy of each event id, order preserved."""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for ev in events:
+        eid = _event_id(ev)
+        if not eid or eid in seen:
+            continue
+        seen.add(eid)
+        out.append(ev)
+    return out
+
+
+def _fetch_one(relay_url: str, filters: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """REQ ``filters`` on one relay until EOSE or timeout. Failures return []."""
+    import websocket  # type: ignore[import-untyped]
+
+    found: list[dict[str, Any]] = []
+    try:
+        ws = websocket.create_connection(relay_url, timeout=_TIMEOUT)
+        sub = f"exq-{int(time.time() * 1000)}"
+        try:
+            ws.settimeout(_TIMEOUT)
+            ws.send(json.dumps(["REQ", sub, *filters]))
+            deadline = time.time() + _TIMEOUT
+            while time.time() < deadline:
+                raw = ws.recv()
+                try:
+                    msg = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(msg, list) or not msg:
+                    continue
+                if msg[0] == "EOSE":
+                    break
+                if msg[0] == "EVENT" and len(msg) >= 3:
+                    ok = authentic_event(msg[2])
+                    if ok is not None:
+                        found.append(ok)
+            try:
+                ws.send(json.dumps(["CLOSE", sub]))
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            ws.close()
+    except Exception as exc:  # noqa: BLE001 — one relay must not fail the fan-out
+        logger.debug("nostr query from %s failed: %s", relay_url, exc)
+        return []
+    return found
+
+
+def query_events_sync(
+    filters: Sequence[dict[str, Any]],
+    relays: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Fan ``filters`` out to ``relays`` and return deduped authentic events."""
+    urls = [u for u in relays if isinstance(u, str) and u.strip()]
+    if not urls or not filters:
+        return []
+    collected: list[dict[str, Any]] = []
+    for outcome in fan_out(urls, lambda url: _fetch_one(url, filters), deadline=_FANOUT_DEADLINE):
+        if outcome.ok and outcome.value:
+            collected.extend(outcome.value)
+    return dedupe_events(collected)
+
+
+async def query_events(
+    filters: Sequence[dict[str, Any]],
+    relays: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Async wrapper: relay I/O is blocking websockets, same as publish."""
+    return await asyncio.to_thread(query_events_sync, filters, relays)
+
+
+def unique_relays(*groups: Iterable[str]) -> list[str]:
+    """De-duplicated relay URLs, first occurrence wins."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for url in group:
+            cleaned = str(url or "").strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out

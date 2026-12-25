@@ -18,6 +18,7 @@ import {
   TrendingUp,
   UserRound,
   Users,
+  Zap,
 } from "lucide-react";
 import {
   getPostPerformance,
@@ -43,6 +44,8 @@ import { RefreshButton } from "@tollbooth-dpyc/web/react";
 import { refreshStyles } from "../lib/packageStyles";
 import { followRatio, formatMix, lastPostsChart } from "../lib/performanceCharts";
 import { DailyTrend, FormatMixTable, LastPostsBars } from "./PerformanceCharts";
+import ChannelFilter from "./ChannelFilter";
+import { type ChannelId } from "../lib/channels";
 
 const card = "rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900";
 
@@ -268,10 +271,10 @@ function fmtSigned(n: number): string {
   return n > 0 ? `+${abs}` : n < 0 ? `−${abs}` : abs;
 }
 
-/** Tiny SVG sparkline from impression points (oldest → newest). */
-function Sparkline({ points }: { points: { impressions?: number | null }[] }) {
+/** Tiny SVG sparkline from impression or engagement points (oldest → newest). */
+function Sparkline({ points }: { points: { impressions?: number | null; engagement?: number | null }[] }) {
   const vals = points
-    .map((p) => (typeof p.impressions === "number" ? p.impressions : null))
+    .map((p) => (typeof p.engagement === "number" ? p.engagement : typeof p.impressions === "number" ? p.impressions : null))
     .filter((v): v is number => v !== null);
   if (vals.length < 2) {
     const v = vals[0];
@@ -515,14 +518,19 @@ export default function PerformancePage() {
   const [, timeZone] = useTimezone();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sortCol, setSortCol] = useState<PerfSortKey>("impressions");
+  const [sortCol, setSortCol] = useState<PerfSortKey>("engagement");
   const [sortDir, setSortDir] = useState<PerfSortDir>("desc");
+  // Nostr is the primary channel; none or both selected means All.
+  const [channelSel, setChannelSel] = useState<Set<ChannelId>>(() => new Set<ChannelId>(["nostr"]));
+  const apiChannel = channelSel.size === 1 ? [...channelSel][0]! : "all";
+  const nostrView = apiChannel === "nostr";
+  const xView = apiChannel === "x";
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const r = await getPostPerformance();
+      const r = await getPostPerformance(apiChannel);
       if (r.error) setError(r.error);
       setData(r);
     } catch (e) {
@@ -530,11 +538,21 @@ export default function PerformancePage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [apiChannel]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  function toggleChannel(id: ChannelId) {
+    setChannelSel((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setSortCol(id === "x" && channelSel.has("nostr") && channelSel.size === 1 ? "impressions" : "engagement");
+  }
 
   const onSort = useCallback((col: PerfSortKey) => {
     const next = nextPerfSort(sortCol, sortDir, col);
@@ -592,6 +610,10 @@ export default function PerformancePage() {
         </div>
       </div>
 
+      <div className="mb-1">
+        <ChannelFilter selected={channelSel} onToggle={toggleChannel} disabled={loading} />
+      </div>
+
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
           {error}
@@ -621,54 +643,81 @@ export default function PerformancePage() {
           icon={<TrendingUp className="h-4 w-4" />}
           label={t("ui.performancePage.statMedianT15")}
           value={fmtInt(corpus?.rolling_median_t15 ?? null)}
-          unit={t("ui.performancePage.unitImpr")}
-          tip={t(TIPS.medianT15)}
+          unit={nostrView ? t("ui.performancePage.unitEng") : t("ui.performancePage.unitImpr")}
+          tip={nostrView ? t("ui.performancePage.tipMedianT15Nostr") : t(TIPS.medianT15)}
         />
-        <StatCard
-          icon={<Users className="h-4 w-4" />}
-          label={t("ui.performancePage.statFollowers")}
-          value={fmtInt(followers)}
-          tip={t(TIPS.followers)}
-          sub={
-            <>
-              {growth ? (
-                <div
-                  className={
-                    growth.delta > 0
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : growth.delta < 0
-                        ? "text-rose-600 dark:text-rose-400"
-                        : ""
-                  }
-                >
-                  {t("ui.performancePage.followerGrowth", { delta: fmtSigned(growth.delta), days: growth.days })}
-                </div>
-              ) : null}
-              {following != null && ratio != null ? (
-                <div>
-                  {t("ui.performancePage.followingRatio", {
-                    following: fmtInt(following),
-                    ratio: ratio.toFixed(1),
-                  })}
-                </div>
-              ) : null}
-            </>
-          }
-        />
-        <StatCard
-          icon={<Eye className="h-4 w-4" />}
-          label={t("ui.performancePage.statViewsPerFollower")}
-          value={fmtPct(corpus?.views_per_follower)}
-          tip={t(TIPS.viewsPerFollower)}
-        />
-        <StatCard
-          icon={<Flame className="h-4 w-4" />}
-          label={t("ui.performancePage.statEngagement")}
-          value={fmtPct(corpus?.engagement_rate)}
-          tip={t(TIPS.engagement)}
-        />
+        {nostrView ? (
+          <>
+            <StatCard
+              icon={<Zap className="h-4 w-4" />}
+              label={t("ui.performancePage.statZaps")}
+              value={fmtInt(corpus?.zaps_count ?? null)}
+              tip={t("ui.performancePage.tipZaps")}
+            />
+            <StatCard
+              icon={<Flame className="h-4 w-4" />}
+              label={t("ui.performancePage.statZapSats")}
+              value={fmtInt(corpus?.zaps_sats ?? null)}
+              unit={t("ui.performancePage.unitSats")}
+              tip={t("ui.performancePage.tipZapSats")}
+            />
+            <StatCard
+              icon={<MessageCircle className="h-4 w-4" />}
+              label={t("ui.performancePage.statMedianEngagement")}
+              value={fmtInt(corpus?.median_engagement ?? corpus?.rolling_median_final ?? null)}
+              tip={t("ui.performancePage.tipMedianEngagement")}
+            />
+          </>
+        ) : (
+          <>
+            <StatCard
+              icon={<Users className="h-4 w-4" />}
+              label={t("ui.performancePage.statFollowers")}
+              value={fmtInt(followers)}
+              tip={t(TIPS.followers)}
+              sub={
+                <>
+                  {growth ? (
+                    <div
+                      className={
+                        growth.delta > 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : growth.delta < 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : ""
+                      }
+                    >
+                      {t("ui.performancePage.followerGrowth", { delta: fmtSigned(growth.delta), days: growth.days })}
+                    </div>
+                  ) : null}
+                  {following != null && ratio != null ? (
+                    <div>
+                      {t("ui.performancePage.followingRatio", {
+                        following: fmtInt(following),
+                        ratio: ratio.toFixed(1),
+                      })}
+                    </div>
+                  ) : null}
+                </>
+              }
+            />
+            <StatCard
+              icon={<Eye className="h-4 w-4" />}
+              label={t("ui.performancePage.statViewsPerFollower")}
+              value={fmtPct(corpus?.views_per_follower)}
+              tip={t(TIPS.viewsPerFollower)}
+            />
+            <StatCard
+              icon={<Flame className="h-4 w-4" />}
+              label={t("ui.performancePage.statEngagement")}
+              value={fmtPct(corpus?.engagement_rate)}
+              tip={t(TIPS.engagement)}
+            />
+          </>
+        )}
       </div>
 
+      {xView || apiChannel === "all" ? (
       <ChartCard
         icon={<LineChart className="h-4 w-4" />}
         title={t("ui.performancePage.trendTitle")}
@@ -676,8 +725,9 @@ export default function PerformancePage() {
       >
         <DailyTrend history={history} posts={posts} timeZone={timeZone} />
       </ChartCard>
+      ) : null}
 
-      {lastChart.bars.length > 0 && (
+      {!nostrView && lastChart.bars.length > 0 && (
         <ChartCard
           icon={<BarChart3 className="h-4 w-4" />}
           title={t("ui.performancePage.lastTitle", { count: lastChart.bars.length })}
@@ -688,7 +738,7 @@ export default function PerformancePage() {
         </ChartCard>
       )}
 
-      {mixRows.length > 0 && (
+      {!nostrView && mixRows.length > 0 && (
         <ChartCard
           icon={<Link2 className="h-4 w-4" />}
           title={t("ui.performancePage.mixTitle")}
@@ -699,7 +749,7 @@ export default function PerformancePage() {
         </ChartCard>
       )}
 
-      {todBucketCount > 0 && (
+      {!nostrView && todBucketCount > 0 && (
         <div className={`${card} p-4`}>
           <div className="flex items-center justify-center gap-2 mb-1">
             <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden />
@@ -716,7 +766,7 @@ export default function PerformancePage() {
 
       <div className={`${card} overflow-hidden`}>
         <div className="px-4 py-3 border-b border-stone-100 dark:border-zinc-800">
-          <h2 className="text-sm font-medium">{t("ui.performancePage.reachTitle")}</h2>
+          <h2 className="text-sm font-medium">{nostrView ? t("ui.performancePage.reachTitleNostr") : t("ui.performancePage.reachTitle")}</h2>
         </div>
         {posts.length === 0 ? (
           <div className="px-4 py-10 text-center text-sm text-stone-500 dark:text-zinc-400">
@@ -765,7 +815,7 @@ export default function PerformancePage() {
                     </Tip>
                   </th>
                   <PerfSortHeader
-                    sortKey="impressions"
+                    sortKey={nostrView ? "engagement" : "impressions"}
                     activeKey={sortCol}
                     dir={sortDir}
                     onSort={onSort}
@@ -789,49 +839,60 @@ export default function PerformancePage() {
                     icon={<TrendingUp className="h-3 w-3" aria-hidden />}
                     className="text-right"
                   />
-                  <PerfSortHeader
-                    sortKey="clicks"
-                    activeKey={sortCol}
-                    dir={sortDir}
-                    onSort={onSort}
-                    className="text-right"
-                  />
-                  <PerfSortHeader
-                    sortKey="profile"
-                    activeKey={sortCol}
-                    dir={sortDir}
-                    onSort={onSort}
-                    tip={t(TIPS.profileClicks)}
-                    icon={<UserRound className="h-3 w-3" aria-hidden />}
-                    className="text-right"
-                  />
-                  <PerfSortHeader
-                    sortKey="bookmarks"
-                    activeKey={sortCol}
-                    dir={sortDir}
-                    onSort={onSort}
-                    tip={t(TIPS.bookmarks)}
-                    icon={<Bookmark className="h-3 w-3" aria-hidden />}
-                    className="text-right"
-                  />
-                  <PerfSortHeader
-                    sortKey="reply_rate"
-                    activeKey={sortCol}
-                    dir={sortDir}
-                    onSort={onSort}
-                    tip={t(TIPS.replyRate)}
-                    icon={<MessageCircle className="h-3 w-3" aria-hidden />}
-                    className="text-right"
-                  />
-                  <PerfSortHeader
-                    sortKey="quote_to_repost"
-                    activeKey={sortCol}
-                    dir={sortDir}
-                    onSort={onSort}
-                    tip={t(TIPS.quoteToRepost)}
-                    icon={<Quote className="h-3 w-3" aria-hidden />}
-                    className="text-right"
-                  />
+                  {nostrView ? (
+                    <>
+                      <PerfSortHeader sortKey="reactions" activeKey={sortCol} dir={sortDir} onSort={onSort} className="text-right" />
+                      <PerfSortHeader sortKey="replies" activeKey={sortCol} dir={sortDir} onSort={onSort} className="text-right" />
+                      <PerfSortHeader sortKey="reposts" activeKey={sortCol} dir={sortDir} onSort={onSort} className="text-right" />
+                      <PerfSortHeader sortKey="zaps" activeKey={sortCol} dir={sortDir} onSort={onSort} className="text-right" />
+                    </>
+                  ) : (
+                    <>
+                      <PerfSortHeader
+                        sortKey="clicks"
+                        activeKey={sortCol}
+                        dir={sortDir}
+                        onSort={onSort}
+                        className="text-right"
+                      />
+                      <PerfSortHeader
+                        sortKey="profile"
+                        activeKey={sortCol}
+                        dir={sortDir}
+                        onSort={onSort}
+                        tip={t(TIPS.profileClicks)}
+                        icon={<UserRound className="h-3 w-3" aria-hidden />}
+                        className="text-right"
+                      />
+                      <PerfSortHeader
+                        sortKey="bookmarks"
+                        activeKey={sortCol}
+                        dir={sortDir}
+                        onSort={onSort}
+                        tip={t(TIPS.bookmarks)}
+                        icon={<Bookmark className="h-3 w-3" aria-hidden />}
+                        className="text-right"
+                      />
+                      <PerfSortHeader
+                        sortKey="reply_rate"
+                        activeKey={sortCol}
+                        dir={sortDir}
+                        onSort={onSort}
+                        tip={t(TIPS.replyRate)}
+                        icon={<MessageCircle className="h-3 w-3" aria-hidden />}
+                        className="text-right"
+                      />
+                      <PerfSortHeader
+                        sortKey="quote_to_repost"
+                        activeKey={sortCol}
+                        dir={sortDir}
+                        onSort={onSort}
+                        tip={t(TIPS.quoteToRepost)}
+                        icon={<Quote className="h-3 w-3" aria-hidden />}
+                        className="text-right"
+                      />
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -842,7 +903,7 @@ export default function PerformancePage() {
                   const brThin = p.breakout_ratio == null && brSample < brMin;
                   return (
                     <tr
-                      key={p.post_id}
+                      key={`${p.post_id}:${p.channel ?? "x"}`}
                       className="border-b border-stone-50 dark:border-zinc-900 last:border-0 hover:bg-stone-50 dark:hover:bg-zinc-900/60"
                     >
                       <td className="px-3 py-2.5">
@@ -864,7 +925,7 @@ export default function PerformancePage() {
                         <Sparkline points={p.sparkline ?? []} />
                       </td>
                       <td className="px-2 py-2.5 text-right tabular-nums">
-                        {fmtInt(p.latest_impressions)}
+                        {fmtInt(nostrView || p.channel === "nostr" ? p.latest_engagement : p.latest_impressions)}
                       </td>
                       <td
                         className={`px-2 py-2.5 text-right tabular-nums ${
@@ -894,39 +955,55 @@ export default function PerformancePage() {
                           <span>{fmtRatio(p.breakout_ratio)}</span>
                         </Tip>
                       </td>
-                      <td className="px-2 py-2.5 text-right tabular-nums text-stone-500 dark:text-zinc-400">
-                        {formatLinkClicks(p.url_link_clicks, p.link_placement)}
-                      </td>
-                      <td className="px-2 py-2.5 text-right tabular-nums">
-                        <Tip label={t(TIPS.profileClicks)}>
-                          <span className="inline-flex flex-col items-end leading-tight">
-                            <span>{fmtInt(p.user_profile_clicks)}</span>
-                            <span className="text-[10px] text-stone-400 dark:text-zinc-500">
-                              {fmtPct(p.profile_click_rate)}
+                      {nostrView ? (
+                        <>
+                          <td className="px-2 py-2.5 text-right tabular-nums">{fmtInt(p.latest_reactions ?? p.latest_likes)}</td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">{fmtInt(p.latest_replies)}</td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">{fmtInt(p.latest_reposts)}</td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">
+                            <span className="inline-flex flex-col items-end leading-tight">
+                              <span>{fmtInt(p.zaps_count)}</span>
+                              <span className="text-[10px] text-stone-400 dark:text-zinc-500">{fmtInt(p.zaps_sats)} sats</span>
                             </span>
-                          </span>
-                        </Tip>
-                      </td>
-                      <td className="px-2 py-2.5 text-right tabular-nums">
-                        <Tip label={t(TIPS.bookmarks)}>
-                          <span className="inline-flex flex-col items-end leading-tight">
-                            <span>{fmtInt(p.bookmarks)}</span>
-                            <span className="text-[10px] text-stone-400 dark:text-zinc-500">
-                              {fmtPct(p.bookmark_rate)}
-                            </span>
-                          </span>
-                        </Tip>
-                      </td>
-                      <td className="px-2 py-2.5 text-right tabular-nums">
-                        <Tip label={t(TIPS.replyRate)}>
-                          <span>{fmtPct(p.reply_rate)}</span>
-                        </Tip>
-                      </td>
-                      <td className="px-2 py-2.5 text-right tabular-nums">
-                        <Tip label={t(TIPS.quoteToRepost)}>
-                          <span>{fmtRatio(p.quote_to_repost_ratio)}</span>
-                        </Tip>
-                      </td>
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="px-2 py-2.5 text-right tabular-nums text-stone-500 dark:text-zinc-400">
+                            {formatLinkClicks(p.url_link_clicks, p.link_placement)}
+                          </td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">
+                            <Tip label={t(TIPS.profileClicks)}>
+                              <span className="inline-flex flex-col items-end leading-tight">
+                                <span>{fmtInt(p.user_profile_clicks)}</span>
+                                <span className="text-[10px] text-stone-400 dark:text-zinc-500">
+                                  {fmtPct(p.profile_click_rate)}
+                                </span>
+                              </span>
+                            </Tip>
+                          </td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">
+                            <Tip label={t(TIPS.bookmarks)}>
+                              <span className="inline-flex flex-col items-end leading-tight">
+                                <span>{fmtInt(p.bookmarks)}</span>
+                                <span className="text-[10px] text-stone-400 dark:text-zinc-500">
+                                  {fmtPct(p.bookmark_rate)}
+                                </span>
+                              </span>
+                            </Tip>
+                          </td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">
+                            <Tip label={t(TIPS.replyRate)}>
+                              <span>{fmtPct(p.reply_rate)}</span>
+                            </Tip>
+                          </td>
+                          <td className="px-2 py-2.5 text-right tabular-nums">
+                            <Tip label={t(TIPS.quoteToRepost)}>
+                              <span>{fmtRatio(p.quote_to_repost_ratio)}</span>
+                            </Tip>
+                          </td>
+                        </>
+                      )}
                     </tr>
                   );
                 })}
