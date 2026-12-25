@@ -89,9 +89,24 @@ def vouch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str | None]]:
         calls.append(("banpubkey", pubkey, key))
         return {"attempted": bool(key), "ok": bool(key), "relay": relay, "pubkey": pubkey}
 
+    async def _set(relay: str, key: str | None, pubkey: str, name: str | None, **kw: Any):
+        calls.append(("setnip05", pubkey, name))
+        if name and name in TAKEN:
+            return {"attempted": True, "ok": False, "relay": relay, "pubkey": pubkey, "nip05": name,
+                    "error": f"HTTP 409 from https://relay.tollbooth-dpyc.org/: {name} taken",
+                    "conflict": True}
+        return {"attempted": bool(key), "ok": bool(key), "relay": relay, "pubkey": pubkey,
+                "nip05": f"{name}@tollbooth-dpyc.org" if name else None}
+
     monkeypatch.setattr(nip86, "allow_pubkey", _allow)
     monkeypatch.setattr(nip86, "ban_pubkey", _ban)
+    monkeypatch.setattr(nip86, "set_nip05", _set)
+    TAKEN.clear()
     return calls
+
+
+# Names another pubkey already holds on tollbooth-dpyc.org (the fake relay answers 409).
+TAKEN: set[str] = set()
 
 
 @pytest.fixture
@@ -253,7 +268,7 @@ async def test_first_party_refusal_names_the_allowlist_fix(store, monkeypatch):
     assert first["accepted"] is False
     assert first["error"] == "blocked: pubkey not in allowlist"
     assert out["agent_pubkey_hex"] in first["hint"]
-    assert "infra/nostr.json" in first["hint"]
+    assert "allowpubkey" in first["hint"] and "infra/nostr.json" not in first["hint"]
     # The other relays still carried both announcements.
     assert out["success"] is True and len(relays.events) == 2
 
@@ -360,7 +375,7 @@ async def test_missing_service_key_falls_back_gracefully(store, monkeypatch, vou
     out = await nostr_agent.provision(_Runtime(), PATRON)
     assert out["relay_vouch"]["attempted"] is False and out["relay_vouch"]["ok"] is False
     assert out["success"] is True
-    assert "infra/nostr.json" in out["first_party_relay"]["hint"]
+    assert "allowpubkey" in out["first_party_relay"]["hint"]
     assert "vouch did not succeed" in out["first_party_relay"]["hint"]
 
 
@@ -379,7 +394,7 @@ async def test_relay_error_does_not_break_provisioning(store, monkeypatch):
     out = await nostr_agent.provision(_Runtime(), PATRON)
     assert out["success"] is True
     assert out["relay_vouch"]["error"] == "relay down"
-    assert "infra/nostr.json" in out["first_party_relay"]["hint"]
+    assert "allowpubkey" in out["first_party_relay"]["hint"]
     del _boom
 
 
@@ -388,3 +403,113 @@ async def test_vouched_but_refused_hint_says_no_nostr_json_change(store, monkeyp
     out = await nostr_agent.provision(_Runtime(), PATRON)
     hint = out["first_party_relay"]["hint"]
     assert "NIP-86" in hint and "no nostr.json change" in hint
+
+
+# -- live NIP-05 registration on tollbooth-dpyc.org ------------------------------
+
+def _sets(vouch):
+    return [(pk, name) for (method, pk, name) in vouch if method == "setnip05"]
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("lonnie-agent@tollbooth-dpyc.org", "lonnie-agent"),
+    ("a.b_c-1@tollbooth-dpyc.org", "a.b_c-1"),
+    ("lonnie-agent@example.com", None),
+    ("lonnie-agent@sub.tollbooth-dpyc.org", None),
+    ("@tollbooth-dpyc.org", None),
+    (None, None),
+    ("", None),
+])
+def test_first_party_nip05_local(value, expected):
+    assert nostr_agent.first_party_nip05_local(value) == expected
+
+
+async def test_tollbooth_nip05_is_registered_before_the_profile(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="Lonnie-Agent@tollbooth-dpyc.org")
+    pk = out["agent_pubkey_hex"]
+    assert [m for (m, _, _) in vouch] == ["allowpubkey", "setnip05"]
+    assert _sets(vouch) == [(pk, "lonnie-agent")]
+    reg = out["nip05_registration"]
+    assert reg["ok"] is True and reg["action"] == "register"
+    assert reg["nip05"] == "lonnie-agent@tollbooth-dpyc.org"
+    assert reg["verify_url"] == "https://tollbooth-dpyc.org/.well-known/nostr.json?name=lonnie-agent"
+    assert "hint" not in reg
+
+
+async def test_other_domain_nip05_is_not_registered(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="agent@example.com")
+    assert _sets(vouch) == []
+    assert "nip05_registration" not in out
+    assert out["nip05"] == "agent@example.com"
+
+
+async def test_moving_off_tollbooth_frees_the_old_name(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org")
+    vouch.clear()
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="agent@example.com")
+    assert _sets(vouch) == [(first["agent_pubkey_hex"], "")]
+    assert out["nip05_registration"]["action"] == "clear"
+    assert out["nip05"] == "agent@example.com"
+
+
+async def test_empty_nip05_clears_it_and_frees_the_name(store, monkeypatch, vouch):
+    relays = _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org")
+    vouch.clear()
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="")
+    assert out["nip05"] is None
+    assert store.rows[PATRON]["nip05"] is None
+    assert _sets(vouch) == [(first["agent_pubkey_hex"], "")]
+    assert "nip05" not in json.loads(relays.events[-2]["content"])
+
+
+async def test_omitted_nip05_keeps_and_reasserts_the_name(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org")
+    vouch.clear()
+    out = await nostr_agent.provision(_Runtime(), PATRON, display_name="Renamed")
+    assert out["nip05"] == "lonnie-agent@tollbooth-dpyc.org"
+    assert _sets(vouch) == [(first["agent_pubkey_hex"], "lonnie-agent")]
+
+
+async def test_renaming_on_tollbooth_moves_the_name(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org")
+    vouch.clear()
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-bot@tollbooth-dpyc.org")
+    assert _sets(vouch) == [(first["agent_pubkey_hex"], "lonnie-bot")]
+    assert out["nip05_registration"]["nip05"] == "lonnie-bot@tollbooth-dpyc.org"
+
+
+async def test_a_taken_name_is_reported_with_a_hint(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    TAKEN.add("excalibur")
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="excalibur@tollbooth-dpyc.org")
+    reg = out["nip05_registration"]
+    assert reg["ok"] is False and reg["conflict"] is True
+    assert "already belongs to another pubkey" in reg["hint"]
+    assert out["success"] is True  # publishing still went ahead
+
+
+async def test_rotation_clears_the_old_key_name_then_registers_the_new_key(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    first = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org")
+    vouch.clear()
+    rotated = await nostr_agent.provision(_Runtime(), PATRON, rotate=True)
+    assert _sets(vouch) == [(first["agent_pubkey_hex"], ""), (rotated["agent_pubkey_hex"], "lonnie-agent")]
+    reg = rotated["nip05_registration"]
+    assert reg["ok"] is True and reg["old_key_cleared"]["pubkey"] == first["agent_pubkey_hex"]
+
+
+async def test_registration_without_a_service_key_is_skipped_gracefully(store, monkeypatch, vouch):
+    _relays(monkeypatch)
+    await nostr_agent.provision(_Runtime(), PATRON)
+    monkeypatch.setattr(nostr_agent, "_service_key_hex", lambda runtime: None)
+    out = await nostr_agent.provision(_Runtime(), PATRON, nip05="lonnie-agent@tollbooth-dpyc.org")
+    reg = out["nip05_registration"]
+    assert reg["attempted"] is False and reg["ok"] is False
+    assert "could not be registered" in reg["hint"]
+    assert out["success"] is True

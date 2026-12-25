@@ -133,3 +133,36 @@ async def test_missing_service_key_skips(recorder):
     assert out == {"attempted": False, "ok": False, "relay": RELAY, "pubkey": AGENT,
                    "error": "service Nostr key unavailable; relay vouch skipped"}
     assert recorder.requests == []
+
+
+async def test_set_nip05_success(recorder):
+    recorder.body = {"result": {"pubkey": AGENT, "name": "lonnie-agent", "nip05": "lonnie-agent@tollbooth-dpyc.org"}}
+    out = await nip86.set_nip05(RELAY, SERVICE.hex(), AGENT, "lonnie-agent")
+    assert out["attempted"] is True and out["ok"] is True
+    assert out["nip05"] == "lonnie-agent@tollbooth-dpyc.org"
+    assert json.loads(recorder.requests[0].content) == {"method": "setnip05", "params": [AGENT, "lonnie-agent"]}
+
+
+async def test_set_nip05_clear_sends_empty_string(recorder):
+    recorder.body = {"result": {"pubkey": AGENT, "name": None, "nip05": None}}
+    out = await nip86.set_nip05(RELAY, SERVICE.hex(), AGENT, None)
+    assert out["ok"] is True and out["nip05"] is None
+    assert json.loads(recorder.requests[0].content)["params"] == [AGENT, ""]
+
+
+async def test_set_nip05_conflict_is_flagged(recorder):
+    recorder.status, recorder.body = 409, {"error": "setnip05: x@tollbooth-dpyc.org is already claimed by another pubkey"}
+    out = await nip86.set_nip05(RELAY, SERVICE.hex(), AGENT, "x")
+    assert out["ok"] is False and out["conflict"] is True and "already claimed" in out["error"]
+
+
+async def test_set_nip05_unexpected_result(recorder):
+    recorder.body = {"result": True}
+    out = await nip86.set_nip05(RELAY, SERVICE.hex(), AGENT, "x")
+    assert out["ok"] is False and "unexpected" in out["error"]
+
+
+async def test_set_nip05_missing_service_key_skips(recorder):
+    out = await nip86.set_nip05(RELAY, None, AGENT, "x")
+    assert out["attempted"] is False and "skipped" in out["error"]
+    assert recorder.requests == []

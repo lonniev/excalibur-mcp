@@ -659,7 +659,7 @@ async def post_nostr_message(
 async def provision_nostr_agent(
     display_name: str = "",
     about: str = "",
-    nip05: str = "",
+    nip05: str | None = None,
     picture: str = "",
     relays: list[str] | None = None,
     rotate: bool = False,
@@ -676,20 +676,23 @@ async def provision_nostr_agent(
     quote it.
 
     Calling again keeps the same key and republishes the profile and relay list
-    with whatever you changed (an empty argument keeps the stored value).
-    ``rotate=true`` mints a NEW key and abandons the old one.
+    with whatever you changed (an empty argument keeps the stored value,
+    except ``nip05``: omit it to keep the stored NIP-05, pass "" to clear it).
+    ``rotate=true`` mints a NEW key and revokes the old one on the first-party relay.
 
     The private key is never returned. The response carries ``agent_npub`` and
-    ``agent_pubkey_hex`` — the hex goes in dpyc-community ``infra/nostr.json``
-    (under the NIP-05 name you pass as ``nip05``) so the first-party relay
-    allowlists the agent's writes; ``first_party_relay.hint`` says so whenever
-    that relay refused. The fare is refunded when no relay accepted either
-    announcement.
+    ``agent_pubkey_hex``. eXcalibur allowlists the agent on the first-party relay
+    itself (NIP-86, ``relay_vouch``). A ``name@tollbooth-dpyc.org`` NIP-05 is
+    registered live in https://tollbooth-dpyc.org/.well-known/nostr.json
+    (``nip05_registration``; a name another pubkey holds is refused), and
+    changing or clearing it frees the old name. A NIP-05 on any other domain
+    must be listed by that domain's own nostr.json. The fare is refunded when
+    no relay accepted either announcement.
 
     Args:
         display_name: How clients label the agent (default "eXcalibur agent").
         about: A line about what the agent posts; the bot label is appended.
-        nip05: Optional NIP-05 name, e.g. lonnie-agent@tollbooth-dpyc.org.
+        nip05: Optional NIP-05, e.g. lonnie-agent@tollbooth-dpyc.org. Omit to keep, "" to clear.
         picture: Optional avatar URL.
         relays: Optional extra wss:// relays (replaces the stored extras).
         rotate: Mint a new key instead of reusing the stored one.
@@ -698,7 +701,7 @@ async def provision_nostr_agent(
 
     result = await nostr_agent.provision(
         runtime, npub,
-        display_name=display_name or None, about=about or None, nip05=nip05 or None,
+        display_name=display_name or None, about=about or None, nip05=nip05,
         picture=picture or None, relays=relays, rotate=rotate,
     )
     if not (result["profile"]["accepted"] or result["relay_list"]["accepted"]):

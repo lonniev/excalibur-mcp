@@ -1,9 +1,11 @@
 """NIP-86 relay management calls, authenticated with NIP-98 (kind 27235).
 
 When eXcalibur provisions a patron's Nostr agent, it asks the first-party relay
-(wss://relay.tollbooth-dpyc.org) to allowlist that agent's pubkey. The relay
-only accepts these calls from Tollbooth MCP service keys listed in nostr.json,
-and eXcalibur signs each call with the operator Nostr key it already runs with
+(wss://relay.tollbooth-dpyc.org) to allowlist that agent's pubkey and, for a
+name@tollbooth-dpyc.org NIP-05, to publish that name in
+https://tollbooth-dpyc.org/.well-known/nostr.json (the relay serves that
+document from its own D1, so the name verifies immediately). The relay only
+accepts these calls from trusted Tollbooth operator keys, and eXcalibur signs each call with the operator Nostr key it already runs with
 (runtime._get_nsec_hex(), from TOLLBOOTH_NOSTR_OPERATOR_NSEC). No new secret
 is involved.
 
@@ -24,6 +26,8 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 NIP86_CONTENT_TYPE = "application/nostr+json+rpc"
+# The domain whose /.well-known/nostr.json the first-party relay serves.
+NIP05_DOMAIN = "tollbooth-dpyc.org"
 NIP98_KIND = 27235
 DEFAULT_TIMEOUT = 8.0
 
@@ -165,3 +169,45 @@ async def ban_pubkey(
 ) -> dict[str, Any]:
     """Best-effort banpubkey (removes a NIP-86 vouched pubkey). Same status shape."""
     return await _best_effort("banpubkey", relay_wss_url, privkey_hex, pubkey_hex, reason, timeout)
+
+
+async def set_nip05(
+    relay_wss_url: str,
+    privkey_hex: str | None,
+    pubkey_hex: str,
+    nip05_name: str | None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """Best-effort setnip05 (Tollbooth NIP-86 extension).
+
+    ``nip05_name`` is a local-part (``lonnie-agent``) or ``lonnie-agent@tollbooth-dpyc.org``;
+    ``""`` or ``None`` clears the pubkey's name. The relay refuses a name another
+    pubkey holds (HTTP 409). Returns {attempted, ok, relay, pubkey, nip05[, error, conflict]}.
+    """
+    status: dict[str, Any] = {
+        "attempted": False, "ok": False, "relay": relay_wss_url, "pubkey": pubkey_hex,
+        "nip05": nip05_name or None,
+    }
+    if not privkey_hex:
+        status["error"] = "service Nostr key unavailable; NIP-05 registration skipped"
+        return status
+    status["attempted"] = True
+    try:
+        data = await call_nip86(relay_wss_url, privkey_hex, "setnip05", [pubkey_hex, nip05_name or ""],
+                                timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - never break provisioning
+        status["error"] = str(exc) or exc.__class__.__name__
+        if "HTTP 409" in status["error"]:
+            status["conflict"] = True
+        logger.warning("NIP-86 setnip05 for %s failed: %s", pubkey_hex, status["error"])
+        return status
+    if data.get("error"):
+        status["error"] = str(data["error"])
+        return status
+    result = data.get("result")
+    if isinstance(result, dict) and result.get("pubkey") == pubkey_hex:
+        status["ok"] = True
+        status["nip05"] = result.get("nip05")
+    else:
+        status["error"] = f"unexpected NIP-86 result: {result!r}"
+    return status

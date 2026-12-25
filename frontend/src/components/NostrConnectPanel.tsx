@@ -12,6 +12,7 @@ import {
   getNostrAgent,
   provisionNostrAgent,
   type FirstPartyRelayStatus,
+  type Nip05RegistrationStatus,
   type NostrAgentIdentity,
 } from "../lib/mcp";
 import { shortenKey } from "../lib/channels";
@@ -70,6 +71,7 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [firstParty, setFirstParty] = useState<FirstPartyRelayStatus | null>(null);
+  const [nip05Reg, setNip05Reg] = useState<Nip05RegistrationStatus | null>(null);
 
   function fill(a: NostrAgentIdentity) {
     setDisplayName(a.display_name ?? "");
@@ -123,6 +125,7 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
         return;
       }
       setFirstParty(r.first_party_relay ?? null);
+      setNip05Reg(r.nip05_registration ?? null);
       const accepted = (r.profile?.accepted ?? 0) + (r.relay_list?.accepted ?? 0);
       setNote(
         rotate
@@ -209,6 +212,23 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
                 : t("ui.nostrConnectPanel.firstPartyRefused")}
             </p>
           )}
+          {nip05Reg && (
+            <p
+              className={`text-[11px] ${
+                nip05Reg.ok ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400"
+              }`}
+            >
+              {nip05Reg.action === "clear"
+                ? nip05Reg.ok
+                  ? t("ui.nostrConnectPanel.nip05Cleared")
+                  : nip05Reg.hint || nip05Reg.error
+                : nip05Reg.ok
+                  ? t("ui.nostrConnectPanel.nip05Registered", { nip05: nip05Reg.nip05 ?? "" })
+                  : nip05Reg.conflict
+                    ? t("ui.nostrConnectPanel.nip05Taken", { nip05: nip05.trim() })
+                    : t("ui.nostrConnectPanel.nip05RegisterFailed", { nip05: nip05.trim() })}
+            </p>
+          )}
         </div>
       )}
 
@@ -233,7 +253,7 @@ export default function NostrConnectPanel({ onChanged }: { onChanged?: () => voi
             id="nostr-agent-nip05"
             value={nip05}
             onChange={(e) => setNip05(e.target.value)}
-            placeholder="your-agent@yourdomain.com"
+            placeholder="your-agent@tollbooth-dpyc.org"
             className={`${input} font-mono`}
           />
         </div>

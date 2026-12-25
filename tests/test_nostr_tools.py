@@ -32,3 +32,25 @@ async def test_publish_nostr_post_needs_no_x():
     assert "tweet_url" not in params
     assert {"content", "kind", "title", "summary", "teaser", "hashtags",
             "canonical_url", "identifier"} <= params
+
+
+async def test_provision_nostr_agent_nip05_distinguishes_omitted_from_empty(monkeypatch):
+    """Omitting nip05 keeps the stored value; an explicit "" reaches provision() and clears it."""
+    from excalibur_mcp import nostr_agent
+
+    seen: list[object] = []
+
+    async def _provision(runtime, npub, **kw):
+        seen.append(kw["nip05"])
+        return {"profile": {"accepted": 1}, "relay_list": {"accepted": 1}}
+
+    monkeypatch.setattr(nostr_agent, "provision", _provision)
+    fn = getattr(server.provision_nostr_agent, "__wrapped__", None)
+    tool = next(t for t in await server.mcp.list_tools() if t.name == "excalibur_provision_nostr_agent")
+    assert tool.parameters["properties"]["nip05"].get("default") is None
+    if fn is not None:
+        while hasattr(fn, "__wrapped__"):
+            fn = fn.__wrapped__
+        await fn(nip05="", npub="npub1x")
+        await fn(npub="npub1x")
+        assert seen == ["", None]

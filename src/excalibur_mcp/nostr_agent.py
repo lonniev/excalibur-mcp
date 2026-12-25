@@ -49,11 +49,23 @@ _RELAYS_MAX = 12
 _NIP05 = re.compile(r"^[a-z0-9._-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$")
 _AAD_PREFIX = "excalibur:nostr-agent:"
 
+# The NIP-05 domain the first-party relay serves (/.well-known/nostr.json from its D1).
+NIP05_DOMAIN = "tollbooth-dpyc.org"
+NIP05_DOCUMENT = "https://tollbooth-dpyc.org/.well-known/nostr.json"
+
 ALLOWLIST_HINT = (
-    "{relay} accepts writes only from pubkeys published in "
-    "https://tollbooth-dpyc.org/.well-known/nostr.json. Add {pubkey} under a NIP-05 "
-    "name in dpyc-community infra/nostr.json; the relay re-syncs its allowlist every "
-    "15 minutes, after which re-run provision_nostr_agent."
+    "{relay} accepts writes only from allowlisted pubkeys. eXcalibur vouches for its "
+    "agents automatically (NIP-86 allowpubkey); once that succeeds, re-run "
+    "provision_nostr_agent. A relay operator can also allowpubkey {pubkey} directly."
+)
+NIP05_TAKEN_HINT = (
+    "{name}@tollbooth-dpyc.org already belongs to another pubkey, so it was not "
+    "registered for this agent. Choose another name and update the agent."
+)
+NIP05_FAILED_HINT = (
+    "{name}@tollbooth-dpyc.org could not be registered in "
+    "https://tollbooth-dpyc.org/.well-known/nostr.json yet ({error}). Re-run "
+    "provision_nostr_agent to retry."
 )
 VOUCHED_HINT = (
     "{pubkey} was allowlisted on {relay} via NIP-86, but the relay still refused this "
@@ -222,6 +234,58 @@ def _patron_pubkey_hex(patron_npub: str) -> str:
         return patron_npub
 
 
+def first_party_nip05_local(nip05: str | None) -> str | None:
+    """The local-part of a name@tollbooth-dpyc.org NIP-05, or None for any other value."""
+    if not nip05:
+        return None
+    local, sep, domain = nip05.rpartition("@")
+    return local if sep and local and domain == NIP05_DOMAIN else None
+
+
+async def register_nip05_on_first_party_relay(
+    runtime: Any,
+    pubkey_hex: str,
+    nip05: str | None,
+    prior_nip05: str | None,
+    *,
+    old_pubkey_hex: str | None = None,
+) -> dict[str, Any] | None:
+    """Keep tollbooth-dpyc.org/.well-known/nostr.json in step with the agent's NIP-05.
+
+    The first-party relay serves that document from its D1, so a NIP-86 setnip05
+    call is all a name@tollbooth-dpyc.org name needs to verify. Best-effort.
+
+    * new name on tollbooth-dpyc.org         -> setnip05(pubkey, local)
+    * old name there, new one elsewhere/none -> setnip05(pubkey, "") (frees the old name)
+    * neither on tollbooth-dpyc.org          -> nothing to do (None)
+
+    On a key rotation the old pubkey's name is cleared first so the new key can take it.
+    """
+    from excalibur_mcp import nip86
+
+    new_local = first_party_nip05_local(nip05)
+    prior_local = first_party_nip05_local(prior_nip05)
+    if new_local is None and prior_local is None:
+        return None
+    key = _service_key_hex(runtime)
+    old_cleared: dict[str, Any] | None = None
+    if prior_local and old_pubkey_hex and old_pubkey_hex != pubkey_hex:
+        old_cleared = await nip86.set_nip05(FIRST_PARTY_RELAY, key, old_pubkey_hex, "")
+    status = await nip86.set_nip05(FIRST_PARTY_RELAY, key, pubkey_hex, new_local or "")
+    status["action"] = "register" if new_local else "clear"
+    status["document"] = NIP05_DOCUMENT
+    if old_cleared is not None:
+        status["old_key_cleared"] = old_cleared
+    if new_local:
+        status["verify_url"] = f"{NIP05_DOCUMENT}?name={new_local}"
+        if not status.get("ok"):
+            status["hint"] = (
+                NIP05_TAKEN_HINT.format(name=new_local) if status.get("conflict")
+                else NIP05_FAILED_HINT.format(name=new_local, error=status.get("error") or "unknown error")
+            )
+    return status
+
+
 async def vouch_agent_on_first_party_relay(
     runtime: Any, patron_npub: str, pubkey_hex: str, relay_urls: list[str],
 ) -> dict[str, Any]:
@@ -276,7 +340,12 @@ async def provision(
 
     Idempotent: a second call keeps the same key and only republishes the
     profile and relay list with whatever fields changed. ``rotate=True`` mints a
-    new key — the old pubkey then needs replacing in nostr.json.
+    new key and revokes the old one on the first-party relay.
+
+    ``nip05=None`` keeps the stored NIP-05; ``nip05=""`` clears it. A
+    ``name@tollbooth-dpyc.org`` NIP-05 is registered live in
+    https://tollbooth-dpyc.org/.well-known/nostr.json (NIP-86 setnip05), and
+    moving off that domain (or clearing it) frees the old name there.
 
     Raises ``ValueError`` on malformed input. Returns the agent's public
     identity and per-relay results; ``success`` is whether at least one relay
@@ -323,6 +392,12 @@ async def provision(
             FIRST_PARTY_RELAY, _service_key_hex(runtime), old_pubkey, "excalibur-agent rotated",
         )
 
+    # Publish (or free) the agent's @tollbooth-dpyc.org name before the profile claims it.
+    nip05_registration = await register_nip05_on_first_party_relay(
+        runtime, pubkey_hex, row["nip05"], prior.get("nip05"),
+        old_pubkey_hex=old_pubkey if rotate and not created else None,
+    )
+
     profile = build_profile_metadata_event(
         secret_hex,
         name=row["name"],
@@ -356,6 +431,7 @@ async def provision(
         "first_party_relay": first_party_status(profile_report, pubkey_hex, relay_vouch),
         "relay_vouch": relay_vouch,
         **({"old_key_revoked": old_key_revoked} if old_key_revoked is not None else {}),
+        **({"nip05_registration": nip05_registration} if nip05_registration is not None else {}),
     }
 
 

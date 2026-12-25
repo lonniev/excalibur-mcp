@@ -121,11 +121,16 @@ labeled bot keypair per patron, minted by eXcalibur, stored only as ciphertext
 | `get_nostr_agent` | Read your agent's public identity (free) |
 | `publish_nostr_post` | Publish a kind-1 note, or a NIP-23 kind-30023 article plus a kind-1 teaser that embeds it (`nostr:naddr1…` and an `a` tag). Returns `event_id`, `nevent`, `naddr`, and every relay's answer |
 
-The first-party relay accepts writes only from pubkeys published in
-`https://tollbooth-dpyc.org/.well-known/nostr.json`. After provisioning, add
-`agent_pubkey_hex` under a NIP-05 name in `dpyc-community` `infra/nostr.json`;
-until then `first_party_relay.hint` says so and the other relays still carry
-the post.
+The first-party relay accepts writes only from allowlisted pubkeys.
+`provision_nostr_agent` vouches for the agent there itself (NIP-86 `allowpubkey`,
+reported as `relay_vouch`), so no `nostr.json` PR is needed. A
+`name@tollbooth-dpyc.org` NIP-05 is registered live in
+`https://tollbooth-dpyc.org/.well-known/nostr.json`, which `tollbooth-relay`
+serves from its D1 (NIP-86 `setnip05`, reported as `nip05_registration`).
+Renaming or clearing it (`nip05: ""`) frees the old name, and a name another
+pubkey already holds is refused. A NIP-05 on any other domain must be listed by
+that domain's own `nostr.json`. If the first-party relay still refuses a write,
+`first_party_relay.hint` says why, and the other relays still carry the post.
 
 Stored posts choose their channels in the doc: `"channels": {"x": false,
 "nostr": true}` publishes on Nostr alone (the scheduler never touches X), both
