@@ -75,6 +75,16 @@ export function enabledChannels(sel: ChannelSelection): ChannelId[] {
   return CHANNEL_IDS.filter((id) => sel[id]);
 }
 
+/**
+ * The `list_posts` `channels` argument for a multi-select filter. None selected
+ * or every channel selected means no filter (show all). A strict subset is
+ * comma-joined, matching the status filter's include-set encoding.
+ */
+export function channelsFilterParam(selected: ReadonlySet<ChannelId>): string | undefined {
+  if (selected.size === 0 || selected.size === CHANNEL_IDS.length) return undefined;
+  return CHANNEL_IDS.filter((id) => selected.has(id)).join(",");
+}
+
 // ── doc.channels / doc.nostr ─────────────────────────────────────────────
 
 function asObject(doc: unknown): Record<string, unknown> | null {

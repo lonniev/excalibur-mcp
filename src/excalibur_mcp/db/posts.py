@@ -87,6 +87,87 @@ def _as_obj(value: Any) -> dict[str, Any] | None:
     return None
 
 
+# Channels a post can be destined for or sent on. Caller input only selects
+# from this whitelist, so an unknown token never reaches the query as SQL.
+CHANNEL_IDS: tuple[str, ...] = ("x", "nostr")
+
+# Absent ``doc.channels`` is the legacy X-only post. A present object names
+# each channel explicitly (a missing key is off, matching ``channels_of``).
+_HAS_CHANNELS = "jsonb_typeof(doc->'channels') = 'object'"
+_X_DESTINED = (
+    f"(CASE WHEN {_HAS_CHANNELS} THEN (doc->'channels'->'x') = 'true'::jsonb ELSE TRUE END)"
+)
+_NOSTR_DESTINED = (
+    f"(CASE WHEN {_HAS_CHANNELS} THEN (doc->'channels'->'nostr') = 'true'::jsonb ELSE FALSE END)"
+)
+# Sent posts also count recorded delivery, so a historical X send without
+# ``doc.channels`` still matches X and a Nostr send matches Nostr.
+_X_SENT = "(status = 'sent' AND NULLIF(BTRIM(COALESCE(tweet_url, '')), '') IS NOT NULL)"
+_NOSTR_SENT = (
+    "(status = 'sent' AND ("
+    "NULLIF(BTRIM(COALESCE(nostr_event_id, '')), '') IS NOT NULL"
+    " OR NULLIF(BTRIM(COALESCE(nostr_naddr, '')), '') IS NOT NULL))"
+)
+_CHANNEL_MATCH: dict[str, str] = {
+    "x": f"({_X_DESTINED} OR {_X_SENT})",
+    "nostr": f"({_NOSTR_DESTINED} OR {_NOSTR_SENT})",
+}
+
+
+def parse_channels_filter(raw: str | None) -> list[str]:
+    """Whitelist a comma-separated channel filter. Empty / unknown → no filter.
+
+    ``x,nostr`` (every known channel) is the same as no filter: the union of
+    every channel is every post. Order is stable (``CHANNEL_IDS``).
+    """
+    if not raw:
+        return []
+    wanted: list[str] = []
+    for part in str(raw).split(","):
+        token = part.strip().lower()
+        if token in CHANNEL_IDS and token not in wanted:
+            wanted.append(token)
+    if not wanted or set(wanted) == set(CHANNEL_IDS):
+        return []
+    return [c for c in CHANNEL_IDS if c in wanted]
+
+
+def _nonempty(value: Any) -> bool:
+    return bool(str(value).strip()) if value is not None else False
+
+
+def membership_channels(
+    *,
+    channels: Any = None,
+    status: str | None = None,
+    tweet_url: str | None = None,
+    nostr_event_id: str | None = None,
+    nostr_naddr: str | None = None,
+) -> dict[str, bool]:
+    """Channels a listed post is destined for or was sent on.
+
+    Drafts, scheduled posts and recurring templates take membership from
+    ``doc.channels`` (absent = X only). Sent posts also count delivery
+    evidence: ``tweet_url`` for X, ``nostr_event_id`` / ``nostr_naddr`` for
+    Nostr.
+    """
+    obj = _as_obj(channels)
+    if obj is None:
+        x, nostr = True, False
+    else:
+        x = obj.get("x") is True
+        nostr = obj.get("nostr") is True
+        if not x and not nostr:
+            # Malformed empty selection: treat as the legacy X-only post.
+            x, nostr = True, False
+    if status == "sent":
+        if _nonempty(tweet_url):
+            x = True
+        if _nonempty(nostr_event_id) or _nonempty(nostr_naddr):
+            nostr = True
+    return {"x": x, "nostr": nostr}
+
+
 # Columns returned for a full single-post read.
 _FULL_COLS = (
     "id::text AS post_id, npub, status, title, doc, render, text_cache, "
@@ -261,6 +342,7 @@ async def list_posts(
     template_id: str | None = None,
     sent_hour: int | None = None,
     time_zone: str | None = None,
+    channels: str | None = None,
 ) -> dict[str, Any]:
     """Server-side sorted, offset-paginated, optionally filtered list for the owner.
 
@@ -271,9 +353,11 @@ async def list_posts(
     column (``_DATE_FIELDS`` whitelist, default ``created_at``), end-inclusive.
     ``sent_hour`` + ``time_zone`` (IANA) keep only posts whose ``last_sent_at``
     wall hour in that zone equals ``sent_hour`` (0–23) — the Performance
-    time-of-day chart deep-link (#506). All user input is parameterized. The
-    same WHERE drives the COUNT and the page. Returns
-    ``{posts, total, page, page_size}``.
+    time-of-day chart deep-link (#506). ``channels`` is a comma-separated set
+    of ``x`` / ``nostr``; a post matches when it is destined for or was sent
+    on any selected channel (OR / union). Blank, unknown, or every channel
+    lists every post. All user input is parameterized. The same WHERE drives
+    the COUNT and the page. Returns ``{posts, total, page, page_size}``.
     """
     psize = max(1, min(100, page_size))
     pg = max(0, page)
@@ -331,6 +415,10 @@ async def list_posts(
             f" AND last_sent_at IS NOT NULL"
             f" AND EXTRACT(HOUR FROM last_sent_at AT TIME ZONE ${zone_idx})::int = ${hour_idx}"
         )
+    wanted = parse_channels_filter(channels)
+    if wanted:
+        preds = [_CHANNEL_MATCH[c] for c in wanted]
+        where += " AND (" + " OR ".join(preds) + ")"
 
     total_row = await fetchrow(
         f"SELECT COUNT(*) AS n FROM posts WHERE {where}", *params
@@ -350,6 +438,8 @@ async def list_posts(
                template_id::text AS template_id,
                (recurrence IS NOT NULL) AS is_recurring, recurrence, cease_at,
                COALESCE(doc->'blocks' @> '[{{"dynamic":true}}]'::jsonb, false) AS has_dynamic,
+               doc->'channels' AS doc_channels,
+               nostr_event_id, nostr_naddr,
                -- Which blocks went out as the author's FALLBACK rather than as the
                -- post they wrote, and why. Without this the list can only say
                -- "Sent" in green: a degraded send and a real one were
@@ -400,6 +490,13 @@ async def list_posts(
             "cease_at": str(r["cease_at"]) if r.get("cease_at") else None,
             "has_dynamic": bool(r.get("has_dynamic")),
             "fell_back": _as_list(r.get("fell_back")),
+            "channels": membership_channels(
+                channels=r.get("doc_channels"),
+                status=r.get("status"),
+                tweet_url=r.get("tweet_url"),
+                nostr_event_id=r.get("nostr_event_id"),
+                nostr_naddr=r.get("nostr_naddr"),
+            ),
         }
         for r in rows
     ]

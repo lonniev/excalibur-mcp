@@ -41,6 +41,8 @@ import { useT, WORDS, type Translate } from "../i18n";
 import { Tx } from "@tollbooth-dpyc/web/react";
 import SchedulerPendingCard from "./SchedulerPendingCard";
 import { RefreshButton } from "@tollbooth-dpyc/web/react";
+import ChannelFilter from "./ChannelFilter";
+import { channelsFilterParam, type ChannelId } from "../lib/channels";
 
 // The status toggle-chiclets. Each is an independent include filter: toggled ON
 // means "show posts with this status", OFF means "exclude them" — together they
@@ -148,6 +150,9 @@ export default function PostsPage() {
   // A ToD hour filter already requires last_sent_at in SQL, so drafts drop out
   // without needing a special status default.
   const [selected, setSelected] = useState<Set<string>>(() => new Set(POST_STATUSES));
+  // Channel include-set. Empty (the default) shows every channel; a subset is
+  // sent as `channels` so the list stays paginated against the filtered total.
+  const [channelSel, setChannelSel] = useState<Set<ChannelId>>(() => new Set());
   const [sortCol, setSortCol] = useState("created");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [search, setSearch] = useState("");
@@ -204,6 +209,7 @@ export default function PostsPage() {
         // #506 — local send-hour from the Performance chart deep-link.
         sentHour: hourFilter ?? undefined,
         timeZone: hourFilter != null ? timeZone : undefined,
+        channels: channelsFilterParam(channelSel),
       });
       if (r.error) setError(r.error);
       setPosts(r.posts ?? []);
@@ -217,7 +223,7 @@ export default function PostsPage() {
     // Best-effort and non-blocking: a row's OAuth affordance is suppressed only
     // on a definite "connected", so a failure here just leaves the old behaviour.
     void getXConnection().then(setXConn).catch(() => setXConn(null));
-  }, [selected, sortCol, sortDir, page, search, dateFrom, dateTo, dateField, templateFilter, timeZone, hourFilter]);
+  }, [selected, channelSel, sortCol, sortDir, page, search, dateFrom, dateTo, dateField, templateFilter, timeZone, hourFilter]);
 
   useEffect(() => {
     refresh();
@@ -255,6 +261,18 @@ export default function PostsPage() {
     setSelected(new Set());
     setPage(0);
   }
+
+  function toggleChannel(id: ChannelId) {
+    setChannelSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setPage(0);
+  }
+
+  const channelFiltered = channelsFilterParam(channelSel) != null;
 
   async function handleDelete(e: React.MouseEvent, id: string, hard: boolean, status: string) {
     e.stopPropagation();
@@ -477,6 +495,10 @@ export default function PostsPage() {
         </span>
       </div>
 
+      <div className="mb-4">
+        <ChannelFilter selected={channelSel} onToggle={toggleChannel} disabled={loading} />
+      </div>
+
       {hasLoaded && (
         <TableFilter
           search={{
@@ -525,7 +547,7 @@ export default function PostsPage() {
           <p className="text-sm text-stone-400 dark:text-zinc-500 mb-3">
             {noneSelected
               ? t("ui.postsPage.emptyNoStatus")
-              : search || dateFrom || dateTo || hourFilter != null || !allSelected
+              : search || dateFrom || dateTo || hourFilter != null || !allSelected || channelFiltered
                 ? t("ui.postsPage.emptyFiltered")
                 : t("ui.postsPage.emptyNone")}
           </p>

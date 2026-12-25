@@ -875,6 +875,148 @@ async def test_list_posts_unknown_sort_falls_back_to_created():
     assert "DROP TABLE" not in captured["query"]
 
 
+def test_parse_channels_filter_whitelists_and_treats_all_as_unfiltered():
+    assert posts_db.parse_channels_filter(None) == []
+    assert posts_db.parse_channels_filter("") == []
+    assert posts_db.parse_channels_filter("nostr") == ["nostr"]
+    assert posts_db.parse_channels_filter(" X , telegram ") == ["x"]
+    # Every known channel is the union of all posts — same as no filter.
+    assert posts_db.parse_channels_filter("nostr, x") == []
+    assert posts_db.parse_channels_filter("x,nostr") == []
+    assert posts_db.parse_channels_filter("DROP TABLE posts") == []
+
+
+def test_membership_channels_legacy_draft_is_x_only():
+    assert posts_db.membership_channels(channels=None, status="draft") == {
+        "x": True, "nostr": False,
+    }
+
+
+def test_membership_channels_reads_doc_channels_for_scheduled_and_templates():
+    assert posts_db.membership_channels(
+        channels={"x": False, "nostr": True}, status="scheduled",
+    ) == {"x": False, "nostr": True}
+    assert posts_db.membership_channels(
+        channels='{"x": true, "nostr": true}', status="scheduled",
+    ) == {"x": True, "nostr": True}
+
+
+def test_membership_channels_sent_uses_delivery_evidence():
+    # Historical X send with no doc.channels still matches X.
+    assert posts_db.membership_channels(
+        channels=None, status="sent", tweet_url="https://x.com/i/status/1",
+    ) == {"x": True, "nostr": False}
+    # A Nostr send matches Nostr even when channels were never stored.
+    assert posts_db.membership_channels(
+        channels=None, status="sent", nostr_event_id="abc123",
+    ) == {"x": True, "nostr": True}
+    # Cross-post: destined both, delivered both.
+    assert posts_db.membership_channels(
+        channels={"x": True, "nostr": True}, status="sent",
+        tweet_url="https://x.com/i/status/1", nostr_naddr="naddr1xyz",
+    ) == {"x": True, "nostr": True}
+    # Destined for Nostr, X never fired: still Nostr from doc.channels.
+    assert posts_db.membership_channels(
+        channels={"x": False, "nostr": True}, status="sent",
+    ) == {"x": False, "nostr": True}
+
+
+def test_membership_channels_ignores_delivery_evidence_until_sent():
+    # A recurring template keeps the last tweet_url; membership stays destined.
+    assert posts_db.membership_channels(
+        channels={"x": False, "nostr": True}, status="scheduled",
+        tweet_url="https://x.com/i/status/1",
+    ) == {"x": False, "nostr": True}
+
+
+@pytest.mark.asyncio
+async def test_list_posts_channel_filter_unions_selected_channels():
+    captured = {}
+
+    async def fake_fetchrow(query, *args):
+        captured["count_query"] = query
+        return {"n": 0}
+
+    async def fake_fetch(query, *args):
+        captured["query"] = query
+        captured["args"] = args
+        return []
+
+    with patch.object(posts_db, "fetchrow", fake_fetchrow), \
+         patch.object(posts_db, "fetch", fake_fetch):
+        await posts_db.list_posts(NPUB, channels="nostr")
+    q = captured["query"]
+    assert "doc->'channels'->'nostr'" in q
+    assert "nostr_event_id" in q
+    assert "nostr_naddr" in q
+    # Selecting Nostr does not also require X.
+    assert "tweet_url" in q  # selected as a column, not as the Nostr predicate
+    assert captured["args"][0] == NPUB
+
+    with patch.object(posts_db, "fetchrow", fake_fetchrow), \
+         patch.object(posts_db, "fetch", fake_fetch):
+        await posts_db.list_posts(NPUB, channels="x")
+    q = captured["query"]
+    assert "doc->'channels'->'x'" in q
+    assert "tweet_url" in q
+    # Legacy docs (no channels object) count as X.
+    assert "ELSE TRUE END" in q
+
+    with patch.object(posts_db, "fetchrow", fake_fetchrow), \
+         patch.object(posts_db, "fetch", fake_fetch):
+        await posts_db.list_posts(NPUB, channels="x,nostr")
+    # Every channel selected is unfiltered — same as blank.
+    assert "doc->'channels'->'nostr'" not in captured["count_query"]
+
+    with patch.object(posts_db, "fetchrow", fake_fetchrow), \
+         patch.object(posts_db, "fetch", fake_fetch):
+        await posts_db.list_posts(NPUB, channels="telegram")
+    assert "doc->'channels'" not in captured["count_query"]
+
+
+@pytest.mark.asyncio
+async def test_list_posts_channel_filter_composes_with_status_and_search():
+    captured = {}
+
+    async def fake_fetchrow(query, *args):
+        captured["count_query"] = query
+        captured["count_args"] = args
+        return {"n": 0}
+
+    async def fake_fetch(query, *args):
+        captured["query"] = query
+        captured["args"] = args
+        return []
+
+    with patch.object(posts_db, "fetchrow", fake_fetchrow), \
+         patch.object(posts_db, "fetch", fake_fetch):
+        await posts_db.list_posts(
+            NPUB, status="draft,scheduled", search="hello", channels="nostr",
+        )
+    q = captured["query"]
+    assert "status = ANY($2::text[])" in q
+    assert "text_cache ~* $3" in q
+    assert "doc->'channels'->'nostr'" in q
+    assert captured["count_args"][:3] == (NPUB, ["draft", "scheduled"], "hello")
+
+
+@pytest.mark.asyncio
+async def test_list_posts_returns_channel_membership():
+    rows = [{
+        "post_id": "p1", "status": "sent", "title": "", "excerpt": "",
+        "publish_at": None, "updated_at": "", "created_at": "",
+        "tweet_url": None, "last_sent_at": None, "last_attempt_at": None,
+        "last_attempt_reason": None, "last_attempt_detail": None,
+        "template_id": None, "is_recurring": False, "has_dynamic": False,
+        "fell_back": [], "doc_channels": None,
+        "nostr_event_id": "evt1", "nostr_naddr": None,
+    }]
+    with patch.object(posts_db, "fetchrow", AsyncMock(return_value={"n": 1})), \
+         patch.object(posts_db, "fetch", AsyncMock(return_value=rows)):
+        out = await posts_db.list_posts(NPUB)
+    assert out["posts"][0]["channels"] == {"x": True, "nostr": True}
+
+
 @pytest.mark.asyncio
 async def test_hard_delete_uses_rowcount_camelcase():
     with patch.object(posts_db, "execute", AsyncMock(return_value={"rowCount": 1})):

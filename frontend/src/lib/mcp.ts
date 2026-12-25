@@ -65,6 +65,9 @@ export interface PostSummary {
   // the only way to notice was to open the post and recognise the fallback
   // wording. One reason per block; empty on a clean send.
   fell_back?: { reason?: string | null; budget_s?: number | null }[];
+  // Destined-or-sent channel membership. Absent doc.channels is X-only; sent
+  // posts also count tweet_url / Nostr event evidence.
+  channels?: { x: boolean; nostr: boolean };
 }
 
 export interface ListPostsResult {
@@ -87,6 +90,8 @@ export interface ListFilterOpts {
   sentHour?: number;
   /** IANA zone for sentHour (must match the chart's zone). */
   timeZone?: string;
+  /** One channel or a comma-separated set (`x`, `nostr`). Blank lists every channel. */
+  channels?: string;
 }
 
 export async function listPosts(
@@ -108,6 +113,7 @@ export async function listPosts(
     args.sent_hour = opts.sentHour;
     args.time_zone = opts.timeZone;
   }
+  if (opts.channels) args.channels = opts.channels;
   return callTool<ListPostsResult>("list_posts", args);
 }
 
