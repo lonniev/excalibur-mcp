@@ -47,6 +47,12 @@ _NAME_MAX = 64
 _ABOUT_MAX = 600
 _RELAYS_MAX = 12
 _NIP05 = re.compile(r"^[a-z0-9._-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$")
+# A Lightning address (LUD-16) is ``user@domain``; the same shape Agentic Pay accepts.
+_LUD16 = re.compile(
+    r"^[a-z0-9._+-]{1,64}@(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,63}$"
+)
+_LUD16_MAX = 320
 _AAD_PREFIX = "excalibur:nostr-agent:"
 
 # The NIP-05 domain the first-party relay serves (/.well-known/nostr.json from its D1).
@@ -119,6 +125,25 @@ def clean_nip05(value: Any) -> str | None:
         return None
     if not _NIP05.match(cleaned):
         raise ValueError("nip05 must look like name@domain (letters, digits, '.', '_', '-')")
+    return cleaned
+
+
+def clean_lud16(value: Any) -> str | None:
+    """A Lightning address (``user@domain``) for receiving zaps, lowercased; blank means none.
+
+    A leading ``lightning:`` is accepted and dropped."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("lud16 must be a Lightning address like you@getalby.com")
+    cleaned = value.strip()
+    if cleaned.lower().startswith("lightning:"):
+        cleaned = cleaned[len("lightning:"):].strip()
+    if not cleaned:
+        return None
+    cleaned = cleaned.lower()
+    if len(cleaned) > _LUD16_MAX or not _LUD16.match(cleaned):
+        raise ValueError("lud16 must be a Lightning address like you@getalby.com")
     return cleaned
 
 
@@ -335,6 +360,7 @@ async def provision(
     picture: Any = None,
     relays: Any = None,
     rotate: bool = False,
+    lud16: Any = None,
 ) -> dict[str, Any]:
     """Create (or refresh) the patron's agent and announce it on Nostr.
 
@@ -342,7 +368,10 @@ async def provision(
     profile and relay list with whatever fields changed. ``rotate=True`` mints a
     new key and revokes the old one on the first-party relay.
 
-    ``nip05=None`` keeps the stored NIP-05; ``nip05=""`` clears it. A
+    ``nip05=None`` keeps the stored NIP-05; ``nip05=""`` clears it. ``lud16``
+    (the Lightning address readers zap, published in the kind-0 profile) follows
+    the same rule: ``None`` keeps it, ``""`` clears it.
+
     ``name@tollbooth-dpyc.org`` NIP-05 is registered live in
     https://tollbooth-dpyc.org/.well-known/nostr.json (NIP-86 setnip05), and
     moving off that domain (or clearing it) frees the old name there.
@@ -355,6 +384,7 @@ async def provision(
     clean_about = _clean_text(about, "about", _ABOUT_MAX)
     clean_picture = _clean_text(picture, "picture", 500)
     clean_nip = clean_nip05(nip05)
+    clean_lud = clean_lud16(lud16)
     clean_extra = clean_relays(relays)
 
     existing = await agents_db.get_agent_sealed(patron_npub)
@@ -376,6 +406,7 @@ async def provision(
         about=(clean_about or "") if about is not None else str(prior.get("about") or ""),
         picture=clean_picture if picture is not None else prior.get("picture"),
         relays=clean_extra if clean_extra is not None else list(prior.get("relays") or []),
+        lud16=clean_lud if lud16 is not None else prior.get("lud16"),
     )
 
     relay_urls = await publish_relays(row["relays"])
@@ -406,6 +437,7 @@ async def provision(
         nip05=row["nip05"],
         picture=row["picture"],
         bot=True,
+        extra={"lud16": row["lud16"]} if row.get("lud16") else None,
     )
     relay_list = build_relay_list_event(secret_hex, relay_urls)
     profile_report, list_report = await asyncio.gather(
@@ -422,6 +454,7 @@ async def provision(
         "agent_npub": _agent_npub(pubkey_hex),
         "agent_pubkey_hex": pubkey_hex,
         "nip05": row["nip05"],
+        "lud16": row.get("lud16"),
         "display_name": row["display_name"],
         "relays": relay_urls,
         "created": created,
@@ -442,6 +475,7 @@ def public_identity(row: dict[str, Any]) -> dict[str, Any]:
         "agent_npub": _agent_npub(row["pubkey_hex"]),
         "agent_pubkey_hex": row["pubkey_hex"],
         "nip05": row.get("nip05"),
+        "lud16": row.get("lud16"),
         "display_name": row.get("display_name"),
         "about": row.get("about"),
         "picture": row.get("picture"),

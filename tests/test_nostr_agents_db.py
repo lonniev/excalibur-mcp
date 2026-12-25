@@ -68,7 +68,9 @@ async def test_upsert_is_one_row_per_patron_and_a_new_key_drops_old_announcement
     assert "RETURNING" in q and "RETURNING npub" in q and "nsec_ciphertext FROM" not in q
     assert "CASE WHEN cur.pubkey_hex = EXCLUDED.pubkey_hex THEN cur.profile_event_id END" in q
     assert captured["args"][:3] == (NPUB, PUB, "sealed")
-    assert json.loads(captured["args"][-1]) == ["wss://nos.lol"]
+    assert json.loads(captured["args"][-2]) == ["wss://nos.lol"]
+    assert captured["args"][-1] is None  # lud16 defaults to unset
+    assert "lud16 = EXCLUDED.lud16" in q
 
 
 @pytest.mark.asyncio

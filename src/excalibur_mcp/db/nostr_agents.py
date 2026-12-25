@@ -22,7 +22,7 @@ from typing import Any
 from excalibur_mcp.db.neon import execute, fetchrow
 
 _PUBLIC_COLS = (
-    "npub, pubkey_hex, nip05, name, display_name, about, picture, relays, "
+    "npub, pubkey_hex, nip05, lud16, name, display_name, about, picture, relays, "
     "profile_event_id, relay_list_event_id, created_at, updated_at"
 )
 
@@ -70,6 +70,7 @@ async def upsert_agent(
     about: str,
     picture: str | None,
     relays: list[str],
+    lud16: str | None = None,
 ) -> dict[str, Any]:
     """Create or replace the patron's single agent row; returns its public columns.
 
@@ -77,11 +78,11 @@ async def upsert_agent(
     were signed by the key that is gone."""
     row = await fetchrow(
         f"INSERT INTO nostr_agents AS cur "
-        f"(npub, pubkey_hex, nsec_ciphertext, nip05, name, display_name, about, picture, relays) "
-        f"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb) "
+        f"(npub, pubkey_hex, nsec_ciphertext, nip05, name, display_name, about, picture, relays, lud16) "
+        f"VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10) "
         f"ON CONFLICT (npub) DO UPDATE SET "
         f"pubkey_hex = EXCLUDED.pubkey_hex, nsec_ciphertext = EXCLUDED.nsec_ciphertext, "
-        f"nip05 = EXCLUDED.nip05, name = EXCLUDED.name, "
+        f"nip05 = EXCLUDED.nip05, lud16 = EXCLUDED.lud16, name = EXCLUDED.name, "
         f"display_name = EXCLUDED.display_name, about = EXCLUDED.about, "
         f"picture = EXCLUDED.picture, relays = EXCLUDED.relays, "
         f"profile_event_id = CASE WHEN cur.pubkey_hex = EXCLUDED.pubkey_hex "
@@ -91,7 +92,7 @@ async def upsert_agent(
         f"updated_at = NOW() "
         f"RETURNING {_PUBLIC_COLS}",
         npub, pubkey_hex, nsec_ciphertext, nip05, name, display_name, about, picture,
-        json.dumps(relays),
+        json.dumps(relays), lud16,
     )
     assert row is not None  # INSERT/UPDATE … RETURNING always yields a row
     return _shaped(row)
