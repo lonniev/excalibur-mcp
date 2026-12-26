@@ -213,7 +213,7 @@ async def test_daily_capture_records_followers_and_following():
     ):
         await metrics_harvest.capture_daily_followers(NPUB, client)
 
-    record.assert_awaited_once_with(NPUB, followers=373, following=148)
+    record.assert_awaited_once_with(NPUB, followers=373, following=148, channel="x")
 
 
 async def test_daily_capture_never_fails_the_sweep():
@@ -238,6 +238,7 @@ async def test_harvest_sweep_captures_followers_per_owner():
         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))),
         patch.object(metrics_harvest, "harvest_one", AsyncMock(return_value={"outcome": "captured"})),
         patch.object(metrics_harvest, "capture_daily_followers", capture),
+        patch.object(metrics_harvest, "capture_daily_nostr_followers", AsyncMock()),
     ):
         await metrics_harvest.process_due_harvests(MagicMock())
 
@@ -259,12 +260,14 @@ async def test_schema_creates_one_follower_row_per_day():
     await neon._ensure_domain_schema(vault)
     ddl = " ".join(c.args[0] for c in vault._execute.await_args_list)
     assert "CREATE TABLE IF NOT EXISTS s.follower_snapshot" in ddl
-    assert "PRIMARY KEY (npub, captured_on)" in ddl
+    assert "PRIMARY KEY (npub, channel, captured_on)" in ddl
+    assert "ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'x'" in ddl
+    assert "SET channel = 'x'" in ddl
 
 
 # ---------------------------------------------------------------------------
-# Pin current X storage SQL (pre-channel). Quirks kept after the channel split:
-# first reading of a UTC day stands; history is oldest-first; npub-scoped.
+# Channel-scoped storage. Quirks kept from the X-only store: first reading of
+# a UTC day stands; history is oldest-first; npub-scoped.
 # ---------------------------------------------------------------------------
 
 
@@ -298,10 +301,11 @@ async def test_x_record_daily_inserts_once_per_npub_day():
 
     sql, args = cap.calls[0]
     assert "INSERT INTO follower_snapshot" in sql
-    assert "ON CONFLICT (npub, captured_on) DO NOTHING" in sql
+    assert "ON CONFLICT (npub, channel, captured_on) DO NOTHING" in sql
     assert args[0] == NPUB
-    assert args[2] == 373
-    assert args[3] == 148
+    assert args[1] == "x"
+    assert args[3] == 373
+    assert args[4] == 148
 
 
 async def test_x_list_history_is_npub_scoped_oldest_first():
@@ -313,65 +317,146 @@ async def test_x_list_history_is_npub_scoped_oldest_first():
 
     sql, args = cap.calls[0]
     assert "FROM follower_snapshot" in sql
-    assert "WHERE npub = $1" in sql
+    assert "WHERE npub = $1 AND channel = $2" in sql
     assert "ORDER BY captured_on ASC" in sql
-    assert args == (NPUB, 92)
+    assert args == (NPUB, "x", 92)
     assert out == [{"date": "2026-11-28", "followers": 373, "following": 148}]
 
 
-async def test_nostr_performance_currently_reads_unscoped_follower_history():
-    """Observed leak, pinned before the channel split: channel=nostr still
-    loads the same unscoped history X uses, so X growth echoes on a Nostr view.
-    """
+async def test_nostr_record_and_history_use_the_nostr_channel():
+    from excalibur_mcp.db import followers as followers_db
+
+    cap = _Capture(rows=[{"captured_on": "2026-12-25", "followers": 12, "following": 4}])
+    with (
+        patch.object(followers_db, "execute", cap.execute),
+        patch.object(followers_db, "fetch", cap.fetch),
+        patch.object(followers_db, "_today_utc", lambda: "2026-12-26"),
+    ):
+        await followers_db.record_daily(NPUB, followers=12, following=4, channel="nostr")
+        out = await followers_db.list_history(NPUB, days=30, channel="nostr")
+
+    insert_sql, insert_args = cap.calls[0]
+    assert "ON CONFLICT (npub, channel, captured_on) DO NOTHING" in insert_sql
+    assert insert_args[1] == "nostr"
+    hist_sql, hist_args = cap.calls[1]
+    assert "channel = $2" in hist_sql
+    assert hist_args == (NPUB, "nostr", 30)
+    assert out == [{"date": "2026-12-25", "followers": 12, "following": 4}]
+
+
+async def test_x_and_nostr_performance_read_isolated_histories():
     from excalibur_mcp import metrics_harvest
 
-    history = [_h("2026-11-28", 373), _h("2026-12-25", 380)]
-    listed = AsyncMock(return_value=history)
+    x_history = [_h("2026-11-28", 373), _h("2026-12-25", 380)]
+    n_history = [
+        {"date": "2026-12-20", "followers": 10, "following": 3},
+        {"date": "2026-12-25", "followers": 14, "following": 4},
+    ]
+
+    async def listed(npub, *, days=90, channel="x"):
+        assert npub == NPUB
+        return n_history if channel == "nostr" else x_history
+
+    with (
+        patch.object(metrics_harvest.followers_db, "list_history", listed),
+        patch.object(metrics_harvest.metrics_db, "list_all_for_npub", AsyncMock(return_value=[])),
+    ):
+        nostr = await metrics_harvest.compute_post_performance(
+            NPUB, channel="nostr", follower_count=14, following_count=4
+        )
+        x_view = await metrics_harvest.compute_post_performance(
+            NPUB, channel="x", follower_count=380, following_count=148
+        )
+        all_view = await metrics_harvest.compute_post_performance(
+            NPUB, channel="all", follower_count=380, following_count=148
+        )
+        default = await metrics_harvest.compute_post_performance(
+            NPUB, follower_count=380, following_count=148
+        )
+
+    assert nostr["follower_count"] == 14
+    assert nostr["following_count"] == 4
+    assert nostr["follower_history"] == n_history
+    assert nostr["follower_growth_30d"]["delta"] == 4
+    assert x_view["follower_history"] == x_history
+    assert x_view["follower_growth_30d"]["delta"] == 7
+    # Existing all-channel / default contract stays on the X series.
+    assert all_view["follower_history"] == x_history
+    assert default["follower_history"] == x_history
+    assert nostr["follower_history"] != x_history
+
+
+async def test_nostr_performance_never_falls_back_to_x_history():
+    from excalibur_mcp import metrics_harvest
+
+    x_history = [_h("2026-11-28", 373), _h("2026-12-25", 380)]
+
+    async def listed(npub, *, days=90, channel="x"):
+        return [] if channel == "nostr" else x_history
+
     with (
         patch.object(metrics_harvest.followers_db, "list_history", listed),
         patch.object(metrics_harvest.metrics_db, "list_all_for_npub", AsyncMock(return_value=[])),
     ):
         out = await metrics_harvest.compute_post_performance(NPUB, channel="nostr")
 
-    listed.assert_awaited_once_with(NPUB, days=metrics_harvest.FOLLOWER_HISTORY_DAYS)
+    assert out["follower_history"] == []
+    assert out["follower_growth_30d"] is None
     assert out["follower_count"] is None
     assert out["following_count"] is None
-    assert out["follower_history"] == history
-    assert out["follower_growth_30d"]["delta"] == 7
 
 
-async def test_post_performance_nostr_skips_x_lookup_but_compute_still_sees_history():
-    """Tool handler skips the X account lookup on channel=nostr (counts stay
-    null) while compute_post_performance still attaches whatever history the
-    unscoped store returns.
-    """
+async def test_post_performance_nostr_harvests_agent_counts_and_skips_x():
     from excalibur_mcp.tools import metrics as metrics_tools
 
-    history = [_h("2026-11-28", 373), _h("2026-12-25", 380)]
     resolve = AsyncMock()
-    compute = AsyncMock(return_value={
-        "npub": NPUB,
-        "channel": "nostr",
-        "follower_count": None,
-        "following_count": None,
-        "follower_history": history,
-        "follower_growth_30d": {"delta": 7},
-        "posts": [],
-        "corpus": {},
-    })
+    lookup = AsyncMock(return_value={"followers_count": 14, "following_count": 4})
+    record = AsyncMock()
+    compute = AsyncMock(return_value={"channel": "nostr", "posts": [], "corpus": {}})
     with (
         patch("excalibur_mcp.server._resolve_x_client", resolve),
+        patch("excalibur_mcp.metrics_harvest.lookup_nostr_follower_counts", lookup),
+        patch.object(metrics_tools, "record_follower_reading", record),
         patch.object(metrics_tools, "compute_post_performance", compute),
     ):
-        out = await metrics_tools.post_performance(
+        await metrics_tools.post_performance(
             SimpleNamespace(), "tool", npub=NPUB, channel="nostr",
         )
 
     resolve.assert_not_awaited()
-    compute.assert_awaited_once()
+    lookup.assert_awaited_once_with(NPUB)
+    record.assert_awaited_once_with(
+        NPUB, {"followers_count": 14, "following_count": 4}, channel="nostr"
+    )
     kwargs = compute.await_args.kwargs
     assert kwargs["channel"] == "nostr"
-    assert kwargs["follower_count"] is None
-    assert kwargs["following_count"] is None
-    assert out["follower_history"] == history
-    assert out["follower_growth_30d"]["delta"] == 7
+    assert kwargs["follower_count"] == 14
+    assert kwargs["following_count"] == 4
+
+
+async def test_post_performance_x_keeps_the_account_lookup():
+    from excalibur_mcp.tools import metrics as metrics_tools
+
+    client = MagicMock()
+    client.get_me_with_metrics = AsyncMock(
+        return_value={"followers_count": 380, "following_count": 148}
+    )
+    lookup = AsyncMock()
+    record = AsyncMock()
+    compute = AsyncMock(return_value={"channel": "x", "posts": [], "corpus": {}})
+    with (
+        patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))),
+        patch("excalibur_mcp.metrics_harvest.lookup_nostr_follower_counts", lookup),
+        patch.object(metrics_tools, "record_follower_reading", record),
+        patch.object(metrics_tools, "compute_post_performance", compute),
+    ):
+        await metrics_tools.post_performance(
+            SimpleNamespace(), "tool", npub=NPUB, channel="x",
+        )
+
+    lookup.assert_not_awaited()
+    record.assert_awaited_once()
+    assert record.await_args.kwargs["channel"] == "x"
+    kwargs = compute.await_args.kwargs
+    assert kwargs["follower_count"] == 380
+    assert kwargs["following_count"] == 148

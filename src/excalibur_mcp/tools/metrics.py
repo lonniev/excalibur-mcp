@@ -155,8 +155,23 @@ async def post_performance(
     # Best-effort followers for the display cards and views-per-follower —
     # breakout ratio is personal-median based (#359) and does not need this.
     # The same lookup records today's reading for the follower trend. Never
-    # fail the tool on an OAuth miss. Skip the X lookup on a Nostr-only view.
-    if wanted != "nostr":
+    # fail the tool on an OAuth miss or a relay timeout. Nostr views read the
+    # agent's kind-3 graph; X and all-channel views keep the X account lookup.
+    if wanted == "nostr":
+        try:
+            from excalibur_mcp.metrics_harvest import lookup_nostr_follower_counts
+
+            counts = await lookup_nostr_follower_counts(npub)
+            fc = counts.get("followers_count")
+            if fc is not None:
+                follower_count = int(fc)
+            fg = counts.get("following_count")
+            if fg is not None:
+                following_count = int(fg)
+            await record_follower_reading(npub, counts, channel="nostr")
+        except Exception:  # noqa: BLE001
+            logger.exception("post_performance: Nostr follower lookup failed")
+    else:
         try:
             from excalibur_mcp.server import _resolve_x_client
 
@@ -169,7 +184,7 @@ async def post_performance(
                 fg = me.get("following_count")
                 if fg is not None:
                     following_count = int(fg)
-                await record_follower_reading(npub, me)
+                await record_follower_reading(npub, me, channel="x")
             else:
                 logger.info(
                     "post_performance: no X client for %s (%s)",

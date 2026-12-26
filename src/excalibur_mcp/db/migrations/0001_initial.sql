@@ -118,14 +118,18 @@ CREATE INDEX IF NOT EXISTS metrics_harvest_due_idx
     ON metrics_harvest_job (due_at)
     WHERE status IN ('pending', 'harvesting');
 
--- One follower reading per patron per UTC day (X keeps no history).
+-- One follower reading per patron per channel per UTC day (X keeps no history;
+-- Nostr counts are harvested from kind-3 contact lists). Existing rows that
+-- predate `channel` are backfilled as `x` and the primary key is widened in
+-- `_ensure_domain_schema` so X and Nostr snapshots coexist.
 CREATE TABLE IF NOT EXISTS follower_snapshot (
     npub         TEXT NOT NULL,
+    channel      TEXT NOT NULL DEFAULT 'x',
     captured_on  DATE NOT NULL,
     followers    INT NOT NULL,
     following    INT,
     captured_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (npub, captured_on)
+    PRIMARY KEY (npub, channel, captured_on)
 );
 
 -- Conversation leads: a patron's saved search selectors (no domain vocabulary

@@ -301,6 +301,7 @@ const words: Translation = {
   "ui.performancePage.tipSnapshots": "快照是在某个节点（t+15m、+1h、+6h、+24h、+72h、+7d、+28d）对帖子指标的一次读数。这 28 天窗口内没有拍下的快照就没了——大约 30 天后 X 不再提供私有指标。",
   "ui.performancePage.tipMedianT15": "你的个人基线：你已采集帖子前 15 分钟曝光的滚动中位数。它是逃逸速度的分母——这也是它出现在页面上的原因。单位：曝光。",
   "ui.performancePage.tipFollowers": "你当前的 X 关注者数（尽力从账号查询中获取）。仅供参考——逃逸速度和突破比都不用它，两者都是把帖子与你自己的滚动中位数比较。",
+  "ui.performancePage.tipFollowersNostr": "你的 Nostr 代理当前的关注者数，从 kind-3 联系人列表采集。仅供参考——逃逸速度和突破比都不使用它。",
   "ui.performancePage.tipEscapeVelocity": "这条帖子前 15 分钟与你平常帖子的对比：t+15m 的曝光 ÷ 你的 t+15m 滚动中位数。高于 1× 表示比你平常更快。",
   "ui.performancePage.tipBreakoutRatio": "这条帖子最终触达与你平常帖子的对比：最新一次读数的曝光（优先取 t+28d）÷ 你的最终曝光滚动中位数。高于 1× 表示超过了你的基线；低于 1× 表示触达不足。至少五条帖子有最终读数之前这里为空——样本太少，结果不可信。",
   "ui.performancePage.tipTrend": "这条帖子每个快照的曝光，从旧到新（t+15m 到 +28d）。折线显示增长的形状；曝光列给出最新的数字。",
