@@ -503,6 +503,7 @@ async def process_due_harvests(runtime: Any, channel: str | None = None) -> dict
                 await metrics_db.mark_job_failed(j["job_id"], "missing_npub", dead=True)
                 failed.append({"job_id": j["job_id"], "outcome": "dead", "reason": "missing_npub"})
             continue
+        await capture_daily_nostr_followers(owner)
         nostr_jobs = [j for j in owner_jobs if (j.get("channel") or "x") == "nostr"]
         x_jobs = [j for j in owner_jobs if (j.get("channel") or "x") != "nostr"]
         for j in nostr_jobs:
@@ -721,33 +722,64 @@ def follower_growth(history: list[dict[str, Any]], *, window_days: int = 30) -> 
     }
 
 
-async def record_follower_reading(npub: str, me: dict[str, Any]) -> None:
-    """Write today's follower reading from a ``get_me_with_metrics`` result."""
+async def record_follower_reading(
+    npub: str, me: dict[str, Any], *, channel: str = "x"
+) -> None:
+    """Write today's follower reading from a metrics lookup."""
     fc = me.get("followers_count")
     if fc is None:
         return
     fg = me.get("following_count")
     try:
         await followers_db.record_daily(
-            npub, followers=int(fc), following=None if fg is None else int(fg)
+            npub,
+            followers=int(fc),
+            following=None if fg is None else int(fg),
+            channel=channel,
         )
     except Exception:  # noqa: BLE001
         logger.exception("followers: record_daily failed for %s", npub[:16])
 
 
 async def capture_daily_followers(npub: str, client: Any) -> None:
-    """Once per UTC day per patron: read the follower count and keep it.
+    """Once per UTC day per patron: read the X follower count and keep it.
 
     Best-effort — a missed day is a gap in the trend, never a failed sweep.
     """
     try:
-        if await followers_db.has_reading_today(npub):
+        if await followers_db.has_reading_today(npub, channel="x"):
             return
         me = await client.get_me_with_metrics()
     except Exception:  # noqa: BLE001
         logger.exception("followers: daily lookup failed for %s", npub[:16])
         return
-    await record_follower_reading(npub, me)
+    await record_follower_reading(npub, me, channel="x")
+
+
+async def lookup_nostr_follower_counts(npub: str) -> dict[str, int | None]:
+    """Live Nostr agent follower/following counts. Unknown stays ``None``."""
+    from excalibur_mcp.nostr_followers import lookup_agent_follow_counts
+
+    try:
+        return await lookup_agent_follow_counts(npub)
+    except Exception:  # noqa: BLE001
+        logger.exception("followers: Nostr lookup failed for %s", npub[:16])
+        return {"followers_count": None, "following_count": None}
+
+
+async def capture_daily_nostr_followers(npub: str) -> None:
+    """Once per UTC day per patron: harvest the Nostr agent's counts and keep them.
+
+    Best-effort — a missed day is a gap in the trend, never a failed sweep.
+    """
+    try:
+        if await followers_db.has_reading_today(npub, channel="nostr"):
+            return
+        counts = await lookup_nostr_follower_counts(npub)
+    except Exception:  # noqa: BLE001
+        logger.exception("followers: Nostr daily lookup failed for %s", npub[:16])
+        return
+    await record_follower_reading(npub, counts, channel="nostr")
 
 
 def time_of_day_cohort(rows: list[dict[str, Any]]) -> dict[str, dict[str, float | int]]:
@@ -817,11 +849,17 @@ async def compute_post_performance(
     ``follower_count`` is retained as a display-only corpus stat (the FE still
     shows it). Breakout ratio no longer uses it — see ``breakout_ratio``.
     ``channel`` is ``x`` (default, existing callers), ``nostr``, or ``all``.
+    Follower history and 30-day growth follow that channel: ``nostr`` reads
+    only Nostr snapshots, and ``x`` / ``all`` keep the existing X series.
     """
     from excalibur_mcp.channels import snapshot_channel
     from excalibur_mcp.metrics_providers import engagement_of
+    wanted_preview = (channel or "x").strip().lower()
+    history_channel = "nostr" if wanted_preview == "nostr" else "x"
     try:
-        follower_history = await followers_db.list_history(npub, days=FOLLOWER_HISTORY_DAYS)
+        follower_history = await followers_db.list_history(
+            npub, days=FOLLOWER_HISTORY_DAYS, channel=history_channel
+        )
     except Exception:  # noqa: BLE001
         logger.exception("followers: list_history failed for %s", npub[:16])
         follower_history = []

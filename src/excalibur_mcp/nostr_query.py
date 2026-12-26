@@ -153,6 +153,81 @@ def query_events_sync(
     return query_relays_sync(filters, relays).events
 
 
+def query_events_paged_sync(
+    filt: dict[str, Any],
+    relays: Sequence[str],
+    *,
+    page_size: int = 500,
+    max_pages: int = 16,
+) -> RelayQueryReport:
+    """Walk a NIP-01 filter backwards with ``until`` until a short page.
+
+    Relays cap how many events one REQ returns. Each page asks for
+    ``page_size`` events at or before ``until`` (the oldest ``created_at``
+    seen so far). Duplicate ids are skipped. A page that adds nothing new
+    steps ``until`` back one second so a same-timestamp clump cannot stall
+    the walk. ``max_pages`` bounds a huge result. Relays that miss stay
+    missed; a later page that answers still contributes events.
+    """
+    size = max(1, int(page_size))
+    pages = max(1, int(max_pages))
+    collected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    queried: list[str] = []
+    responded: list[str] = []
+    missed: list[str] = []
+    until: int | None = None
+    stepped_back = False
+    for _ in range(pages):
+        page_filter = dict(filt)
+        page_filter["limit"] = size
+        if until is not None:
+            page_filter["until"] = until
+        report = query_relays_sync([page_filter], relays)
+        queried = list(report.queried)
+        for url in report.responded:
+            if url not in responded:
+                responded.append(url)
+        missed = [url for url in report.missed if url not in responded]
+        new = 0
+        oldest: int | None = None
+        for ev in report.events:
+            eid = _event_id(ev)
+            if not eid or eid in seen:
+                continue
+            seen.add(eid)
+            collected.append(ev)
+            new += 1
+            ts = ev.get("created_at")
+            if isinstance(ts, int):
+                oldest = ts if oldest is None else min(oldest, ts)
+        if not report.events or (new == 0 and oldest is None and until is None):
+            break
+        if new == 0:
+            if until is None:
+                break
+            until = until - 1
+            if until < 0 or stepped_back:
+                break
+            stepped_back = True
+            continue
+        stepped_back = False
+        if len(report.events) < size or oldest is None:
+            break
+        if until is not None and oldest >= until:
+            until = until - 1
+            if until < 0:
+                break
+            continue
+        until = oldest
+    return RelayQueryReport(
+        events=dedupe_events(collected),
+        queried=queried,
+        responded=responded,
+        missed=missed,
+    )
+
+
 async def query_relays(
     filters: Sequence[dict[str, Any]],
     relays: Sequence[str],
@@ -167,6 +242,19 @@ async def query_events(
 ) -> list[dict[str, Any]]:
     """Async wrapper: relay I/O is blocking websockets, same as publish."""
     return (await query_relays(filters, relays)).events
+
+
+async def query_events_paged(
+    filt: dict[str, Any],
+    relays: Sequence[str],
+    *,
+    page_size: int = 500,
+    max_pages: int = 16,
+) -> RelayQueryReport:
+    """Async wrapper around :func:`query_events_paged_sync`."""
+    return await asyncio.to_thread(
+        query_events_paged_sync, filt, relays, page_size=page_size, max_pages=max_pages
+    )
 
 
 def unique_relays(*groups: Iterable[str]) -> list[str]:

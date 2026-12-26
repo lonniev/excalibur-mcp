@@ -46,6 +46,34 @@ _DOMAIN_TABLES: tuple[str, ...] = (
     )
 
 
+def _follower_snapshot_channel_migrate(t: Any) -> tuple[str, ...]:
+    """Add ``channel`` to live ``follower_snapshot`` rows and widen the key.
+
+    Existing operator schemas stored one X reading per (npub, day). Backfill
+    those rows as ``channel = 'x'`` and replace the primary key so a Nostr
+    reading on the same day cannot overwrite or collide with X. Idempotent:
+    a table already keyed by (npub, channel, captured_on) is left alone.
+    Never deletes rows.
+    """
+    table = t("follower_snapshot")
+    return (
+        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'x'",
+        f"UPDATE {table} SET channel = 'x' WHERE channel IS NULL OR btrim(channel) = ''",
+        (
+            "DO $$ DECLARE pk_name text; pk_def text; BEGIN "
+            "SELECT c.conname, pg_get_constraintdef(c.oid) INTO pk_name, pk_def "
+            "FROM pg_constraint c "
+            f"WHERE c.conrelid = '{table}'::regclass AND c.contype = 'p'; "
+            "IF pk_def IS NOT NULL AND pk_def <> 'PRIMARY KEY (npub, channel, captured_on)' THEN "
+            f"EXECUTE format('ALTER TABLE {table} DROP CONSTRAINT %I', pk_name); "
+            f"EXECUTE 'ALTER TABLE {table} ADD PRIMARY KEY (npub, channel, captured_on)'; "
+            "ELSIF pk_def IS NULL THEN "
+            f"EXECUTE 'ALTER TABLE {table} ADD PRIMARY KEY (npub, channel, captured_on)'; "
+            "END IF; END $$"
+        ),
+    )
+
+
 def _query_id_backfill(t: Any) -> str:
     """One run per (npub, query_id) holding the leads that column named, then
     drop the column. Leads with no query (earlier ad hoc searches) get one ad
@@ -365,15 +393,18 @@ async def _ensure_domain_schema(vault: Any) -> None:
         f"CREATE INDEX IF NOT EXISTS metrics_harvest_owner_idx "
         f"ON {t('metrics_harvest_job')} (npub, status)",
 
-        # One follower reading per patron per UTC day. X reports only the
-        # current count, so growth exists only if it is written down here.
+        # One follower reading per patron per channel per UTC day. X reports
+        # only the current count, so growth exists only if it is written down
+        # here. Nostr counts come from kind-3 contact lists and live beside X.
         f"CREATE TABLE IF NOT EXISTS {t('follower_snapshot')} ("
         "npub TEXT NOT NULL, "
+        "channel TEXT NOT NULL DEFAULT 'x', "
         "captured_on DATE NOT NULL, "
         "followers INT NOT NULL, "
         "following INT, "
         "captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
-        "PRIMARY KEY (npub, captured_on))",
+        "PRIMARY KEY (npub, channel, captured_on))",
+        *_follower_snapshot_channel_migrate(t),
 
         # Conversation leads — X posts whose authors are asking something the
         # patron could answer. A saved query is the patron's own selector (no

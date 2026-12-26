@@ -526,7 +526,6 @@ export default function PerformancePage() {
   const [channelSel, setChannelSel] = useState<Set<ChannelId>>(() => new Set<ChannelId>(["nostr"]));
   const apiChannel = channelSel.size === 1 ? [...channelSel][0]! : "all";
   const nostrView = apiChannel === "nostr";
-  const xView = apiChannel === "x";
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -648,6 +647,37 @@ export default function PerformancePage() {
           unit={nostrView ? t("ui.performancePage.unitEng") : t("ui.performancePage.unitImpr")}
           tip={nostrView ? t("ui.performancePage.tipMedianT15Nostr") : t(TIPS.medianT15)}
         />
+        <StatCard
+          icon={<Users className="h-4 w-4" />}
+          label={t("ui.performancePage.statFollowers")}
+          value={fmtInt(followers)}
+          tip={nostrView ? t("ui.performancePage.tipFollowersNostr") : t(TIPS.followers)}
+          sub={
+            <>
+              {growth ? (
+                <div
+                  className={
+                    growth.delta > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : growth.delta < 0
+                        ? "text-rose-600 dark:text-rose-400"
+                        : ""
+                  }
+                >
+                  {t("ui.performancePage.followerGrowth", { delta: fmtSigned(growth.delta), days: growth.days })}
+                </div>
+              ) : null}
+              {following != null && ratio != null ? (
+                <div>
+                  {t("ui.performancePage.followingRatio", {
+                    following: fmtInt(following),
+                    ratio: ratio.toFixed(1),
+                  })}
+                </div>
+              ) : null}
+            </>
+          }
+        />
         {nostrView ? (
           <>
             <StatCard
@@ -673,37 +703,6 @@ export default function PerformancePage() {
         ) : (
           <>
             <StatCard
-              icon={<Users className="h-4 w-4" />}
-              label={t("ui.performancePage.statFollowers")}
-              value={fmtInt(followers)}
-              tip={t(TIPS.followers)}
-              sub={
-                <>
-                  {growth ? (
-                    <div
-                      className={
-                        growth.delta > 0
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : growth.delta < 0
-                            ? "text-rose-600 dark:text-rose-400"
-                            : ""
-                      }
-                    >
-                      {t("ui.performancePage.followerGrowth", { delta: fmtSigned(growth.delta), days: growth.days })}
-                    </div>
-                  ) : null}
-                  {following != null && ratio != null ? (
-                    <div>
-                      {t("ui.performancePage.followingRatio", {
-                        following: fmtInt(following),
-                        ratio: ratio.toFixed(1),
-                      })}
-                    </div>
-                  ) : null}
-                </>
-              }
-            />
-            <StatCard
               icon={<Eye className="h-4 w-4" />}
               label={t("ui.performancePage.statViewsPerFollower")}
               value={fmtPct(corpus?.views_per_follower)}
@@ -719,7 +718,6 @@ export default function PerformancePage() {
         )}
       </div>
 
-      {xView || apiChannel === "all" ? (
       <ChartCard
         icon={<LineChart className="h-4 w-4" />}
         title={t("ui.performancePage.trendTitle")}
@@ -727,7 +725,6 @@ export default function PerformancePage() {
       >
         <DailyTrend history={history} posts={posts} timeZone={timeZone} />
       </ChartCard>
-      ) : null}
 
       {!nostrView && lastChart.bars.length > 0 && (
         <ChartCard
