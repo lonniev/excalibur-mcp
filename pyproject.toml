@@ -16,13 +16,8 @@ dependencies = [
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "python-dotenv>=1.0.0",
-    "tollbooth-dpyc[nostr,modal,telemetry]==0.146.0",
+    "tollbooth-dpyc[nostr,modal,telemetry]==0.147.0",
 ]
-
-# PR #466 is not on PyPI yet. Resolve that branch until the release, then
-# replace this source with the published pin.
-[tool.uv.sources]
-tollbooth-dpyc = { git = "https://github.com/lonniev/tollbooth-dpyc.git", rev = "90da36e1cf76999b3b1a89c5724d644e5e8d2035" }
 
 [project.optional-dependencies]
 dev = [
