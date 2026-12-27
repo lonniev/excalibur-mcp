@@ -197,6 +197,8 @@ async def test_resolve_block_recomposes_build_and_extract():
     body = {"content": [{"type": "text", "text": "<post>sunny, 72°F · BTC $64k</post>"}]}
 
     class _Resp:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 
@@ -208,7 +210,7 @@ async def test_resolve_block_recomposes_build_and_extract():
         assert kwargs["headers"]["x-api-key"] == "k"
         return _Resp()
 
-    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         out = await resolve_block(api_key="k", prompt="weather + btc now")
     assert out == "sunny, 72°F · BTC $64k"
 
@@ -228,6 +230,8 @@ async def test_resolve_block_records_openrouter_llm_telemetry():
     }
 
     class _Resp:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 
@@ -237,7 +241,7 @@ async def test_resolve_block_records_openrouter_llm_telemetry():
     async def fake_post(self, url, **kwargs):
         return _Resp()
 
-    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         await resolve_block(api_key="k", prompt="weather now")
     snap = telemetry.snapshot()
     assert "openrouter" in snap["llm"]["by_system"]
@@ -249,6 +253,8 @@ async def test_resolve_block_records_openrouter_llm_telemetry():
 @pytest.mark.asyncio
 async def test_resolve_block_non_object_json_raises():
     class _Resp:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 
@@ -258,7 +264,7 @@ async def test_resolve_block_non_object_json_raises():
     async def fake_post(self, url, **kwargs):
         return _Resp()
 
-    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         with pytest.raises(ValueError):
             await resolve_block(api_key="k", prompt="weather now")
 
@@ -273,6 +279,16 @@ class _ProbeResp:
     def __init__(self, status, body=None):
         self.status_code = status
         self._body = body
+        self.request = None
+        self.text = ""
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+            request = httpx.Request("POST", "https://openrouter.ai/api/v1/messages")
+            raise httpx.HTTPStatusError(
+                str(self.status_code), request=request, response=self,  # type: ignore[arg-type]
+            )
 
     def json(self):
         if self._body is None:
@@ -286,7 +302,7 @@ async def test_preflight_llm_healthy_returns_none():
         assert kwargs["json"]["max_tokens"] == 1  # cheap 1-token probe
         return _ProbeResp(200)
 
-    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         assert await resolve.preflight_llm("k") is None
 
 
@@ -297,7 +313,7 @@ async def test_preflight_llm_unfunded_returns_status_and_body():
     async def fake_post(self, url, **kwargs):
         return _ProbeResp(400, body)
 
-    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         probe = await resolve.preflight_llm("k")
     assert probe == (400, body)
 
@@ -307,6 +323,6 @@ async def test_preflight_llm_nonjson_error_body_still_yields_status():
     async def fake_post(self, url, **kwargs):
         return _ProbeResp(401)  # .json() raises → body is None, status preserved
 
-    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         probe = await resolve.preflight_llm("k")
     assert probe == (401, None)

@@ -9,20 +9,18 @@ tollbooth fare — so the AI usage is billed in sats, not handed out as a raw ke
 Which provider and model answer is ``tollbooth.llm_route``'s decision. Suggesting
 three short rewrites is judgement rather than authorship, so this draws the
 cheaper reader tier — unlike ``resolve.py``, which composes copy the owner
-publishes under their own name.
+publishes under their own name. The generation itself goes through
+``tollbooth.llm_call.ask``, which records the OpenRouter usage Pricing Studio
+reads.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import time
-from typing import Any
 
-import httpx
-from tollbooth.llm_route import TIER_READER, build_messages_request, resolve_route
-
-from excalibur_mcp.llm_upstream import record_llm_response
+from tollbooth.llm_call import ask
+from tollbooth.llm_route import TIER_READER
 
 logger = logging.getLogger(__name__)
 
@@ -89,34 +87,22 @@ async def refine_region(
     at the call site, not a change here.
 
     Raises on transport/HTTP errors so the caller can refund the fare.
+    ``http_errors="status"`` keeps ``httpx.HTTPStatusError``, which is what
+    ``_llm_situation_from_exception`` reads the status from.
     """
     system, user = _build_prompt(region, full_text, instruction, voice, bans or [])
-    req = build_messages_request(
-        resolve_route(api_key=api_key, tier=_TIER),
+    data = await ask(
+        api_key,
         system=system,
         user=user,
         max_tokens=_MAX_TOKENS,
-        timeout_seconds=_TIMEOUT,
+        model=_TIER,
+        timeout_s=_TIMEOUT,
+        timeout_max_seconds=_TIMEOUT,
+        http_errors="status",
+        purpose="refine post region",
     )
-    t0 = time.perf_counter()
-    data: dict[str, Any] | None = None
-    try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.post(
-                req["url"], headers=req["headers"], json=req["json"],
-            )
-        resp.raise_for_status()
-        parsed = resp.json()
-        if isinstance(parsed, dict):
-            data = parsed
-        text = "".join(
-            b.get("text", "") for b in (data or {}).get("content", []) if b.get("type") == "text"
-        )
-        return _parse_suggestions(text)
-    finally:
-        record_llm_response(
-            endpoint=str(req["url"]),
-            duration_s=time.perf_counter() - t0,
-            data=data,
-            model=str((req.get("json") or {}).get("model") or ""),
-        )
+    text = "".join(
+        b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
+    )
+    return _parse_suggestions(text)

@@ -986,7 +986,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.0" },
-    { name = "tollbooth-dpyc", extras = ["nostr", "modal", "telemetry"], specifier = "==0.146.0" },
+    { name = "tollbooth-dpyc", extras = ["nostr", "modal", "telemetry"], git = "https://github.com/lonniev/tollbooth-dpyc.git?rev=90da36e1cf76999b3b1a89c5724d644e5e8d2035" },
 ]
 provides-extras = ["dev"]
 
@@ -2867,16 +2867,12 @@ sdist = { url = "https://files.pythonhosted.org/packages/bb/89/6df40b0c5fd9a1c30
 [[package]]
 name = "tollbooth-dpyc"
 version = "0.146.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/lonniev/tollbooth-dpyc.git?rev=90da36e1cf76999b3b1a89c5724d644e5e8d2035#90da36e1cf76999b3b1a89c5724d644e5e8d2035" }
 dependencies = [
     { name = "coincurve" },
     { name = "cryptography" },
     { name = "httpx" },
     { name = "pynostr" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/27/68/bc88a5e35e56432cd6dbbe604122b1ff760778f46e2e569307998a722dcd/tollbooth_dpyc-0.146.0.tar.gz", hash = "sha256:e4ffe2bf1d25d3722abe94a591907a376905199bc2849ca60e5eab9a76a98486", size = 3169992, upload-time = "2026-12-25T23:24:30.618Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/36/be/5f1fba60a482a954b642b98e122660337ae9811f3af727d0b1e7d3b02ae3/tollbooth_dpyc-0.146.0-py3-none-any.whl", hash = "sha256:9edd50cafe365fa97b8c1075824716db93d29f74d34399c4329a716dab9bf1f5", size = 597826, upload-time = "2026-12-25T23:24:28.869Z" },
 ]
 
 [package.optional-dependencies]

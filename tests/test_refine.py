@@ -54,6 +54,8 @@ async def test_refine_region_records_openrouter_llm_telemetry():
     }
 
     class _Resp:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 
@@ -63,7 +65,7 @@ async def test_refine_region_records_openrouter_llm_telemetry():
     async def fake_post(self, url, **kwargs):
         return _Resp()
 
-    with patch.object(refine.httpx.AsyncClient, "post", fake_post):
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
         out = await refine.refine_region(
             api_key="k", region="r", full_text="full tweet",
         )

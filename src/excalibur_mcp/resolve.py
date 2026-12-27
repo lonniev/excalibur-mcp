@@ -15,18 +15,19 @@ is pure resolution — it ``raise``s on transport/HTTP error or empty output so 
 caller (the dry-run tool or the scheduler) can refund / fall back.
 
 Which provider, which model, and which account pays are ``tollbooth.llm_route``'s
-concern, not this module's. What stays here is what makes a *post* good: the
-prompt, the tag extraction, and the author's web-lookup budget.
+concern, not this module's. Sending the generation and recording
+``llm.by_system`` / ``http.hosts`` is ``tollbooth.llm_call.ask``. What stays here
+is what makes a *post* good: the prompt, the tag extraction, and the author's
+web-lookup budget.
 """
 
 from __future__ import annotations
 
-import logging
 import re
-import time
 from typing import Any
 
 import httpx
+from tollbooth.llm_call import ask
 from tollbooth.llm_route import (
     TIER_WRITER,
     LlmRoute,
@@ -38,9 +39,6 @@ from tollbooth.llm_route import (
 
 from excalibur_mcp.config import get_settings
 from excalibur_mcp.formatter import to_x_text
-from excalibur_mcp.llm_upstream import record_llm_response
-
-logger = logging.getLogger(__name__)
 
 # The model wraps its finished fragment in these tags so its own reasoning /
 # between-tool narration ("I now have enough detail to write the fragment…")
@@ -246,37 +244,32 @@ async def preflight_llm(
 
     A reasoning model answers a 1-token ceiling with ``stop_reason: max_tokens``
     and an empty or thinking-only body — still a 200, which is all this asks.
+
+    Quirk kept: the probe is a bare user ``ping`` with no system prompt, and its
+    timeout stays at the caller's seconds rather than the wheel's 30s floor.
     """
-    route = route_for(api_key)
-    t0 = time.perf_counter()
-    data: dict[str, Any] | None = None
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-            resp = await client.post(
-                route.endpoint,
-                headers=route.headers(),
-                json={
-                    "model": route.model,
-                    "max_tokens": 1,
-                    "messages": [{"role": "user", "content": "ping"}],
-                },
-            )
-        try:
-            parsed = resp.json()
-        except Exception:  # noqa: BLE001 — a non-JSON body still carries a status
-            parsed = None
-        if isinstance(parsed, dict):
-            data = parsed
-        if resp.status_code == 200:
-            return None
-        return (resp.status_code, data)
-    finally:
-        record_llm_response(
-            endpoint=route.endpoint,
-            duration_s=time.perf_counter() - t0,
-            data=data,
-            model=route.model,
+        await ask(
+            api_key,
+            system=None,
+            user="ping",
+            max_tokens=1,
+            model=_TIER,
+            timeout_s=timeout_seconds,
+            clamp_timeout_bounds=False,
+            http_errors="status",
+            require_object=False,
+            purpose="LLM preflight",
         )
+    except httpx.HTTPStatusError as exc:
+        try:
+            body: Any = exc.response.json()
+        except Exception:  # noqa: BLE001 — a non-JSON error body still carries a status
+            body = None
+        if not isinstance(body, dict):
+            body = None
+        return (exc.response.status_code, body)
+    return None
 
 
 async def resolve_block(
@@ -304,29 +297,26 @@ async def resolve_block(
     and ``max_fetches`` (author budget) scope the server-side web tools. Raises
     ``ValueError`` on empty input/output and propagates transport/HTTP errors so
     the caller can refund / fall back.
+
+    ``http_errors="status"`` keeps ``httpx.HTTPStatusError`` so the scheduler and
+    the Modal runner can still classify a 402 from the status the way they do
+    today.
     """
     req = build_resolve_request(
         api_key=api_key, prompt=prompt, context=context, voice=voice,
         bans=bans, allowed_domains=allowed_domains, max_fetches=max_fetches,
         timeout_seconds=timeout_seconds,
     )
-    t0 = time.perf_counter()
-    data: dict[str, Any] | None = None
-    try:
-        async with httpx.AsyncClient(timeout=req["timeout"]) as client:
-            resp = await client.post(
-                req["url"], headers=req["headers"], json=req["json"]
-            )
-        resp.raise_for_status()
-        parsed = resp.json()
-        if isinstance(parsed, dict):
-            data = parsed
-            return extract_resolved_text(parsed)
-        return extract_resolved_text({})
-    finally:
-        record_llm_response(
-            endpoint=str(req["url"]),
-            duration_s=time.perf_counter() - t0,
-            data=data,
-            model=str((req.get("json") or {}).get("model") or ""),
-        )
+    data = await ask(
+        api_key,
+        system=req["json"]["system"],
+        user=req["json"]["messages"][0]["content"],
+        max_tokens=_MAX_TOKENS,
+        model=_TIER,
+        tools=req["json"]["tools"],
+        timeout_s=float(req["timeout"]),
+        timeout_max_seconds=get_settings().resolve_block_budget_max_s,
+        http_errors="status",
+        purpose="dynamic block resolve",
+    )
+    return extract_resolved_text(data)

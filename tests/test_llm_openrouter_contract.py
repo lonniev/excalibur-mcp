@@ -12,9 +12,10 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from tollbooth import llm_call
 from tollbooth.llm_route import TIER_READER, TIER_WRITER, model_for
 
-from excalibur_mcp import refine, resolve
+from excalibur_mcp import refine
 from excalibur_mcp.resolve import preflight_llm, resolve_block
 
 
@@ -37,7 +38,7 @@ class _Resp:
         return self._body
 
 
-def _capture(module: Any, status: int, body: Any, seen: list[dict[str, Any]]):
+def _capture(status: int, body: Any, seen: list[dict[str, Any]]):
     async def fake_post(self: Any, url: str, **kwargs: Any) -> _Resp:
         seen.append({
             "url": url,
@@ -47,14 +48,14 @@ def _capture(module: Any, status: int, body: Any, seen: list[dict[str, Any]]):
         })
         return _Resp(status, body)
 
-    return patch.object(module.httpx.AsyncClient, "post", fake_post)
+    return patch.object(llm_call.httpx.AsyncClient, "post", fake_post)
 
 
 @pytest.mark.asyncio
 async def test_resolve_posts_writer_model_web_tools_and_vault_key():
     seen: list[dict[str, Any]] = []
     body = {"content": [{"type": "text", "text": "<post>ok</post>"}]}
-    with _capture(resolve, 200, body, seen):
+    with _capture(200, body, seen):
         await resolve_block(
             api_key="vault-key",
             prompt="weather now",
@@ -80,7 +81,7 @@ async def test_resolve_posts_writer_model_web_tools_and_vault_key():
 async def test_resolve_http_error_raises_status_error_for_refund_classification():
     seen: list[dict[str, Any]] = []
     body = {"error": {"message": "Insufficient credits"}}
-    with _capture(resolve, 402, body, seen):
+    with _capture(402, body, seen):
         with pytest.raises(httpx.HTTPStatusError) as ei:
             await resolve_block(api_key="k", prompt="weather now")
     assert ei.value.response.status_code == 402
@@ -90,7 +91,7 @@ async def test_resolve_http_error_raises_status_error_for_refund_classification(
 async def test_refine_posts_reader_model_without_web_tools():
     seen: list[dict[str, Any]] = []
     body = {"content": [{"type": "text", "text": '["one", "two", "three"]'}]}
-    with _capture(refine, 200, body, seen):
+    with _capture(200, body, seen):
         out = await refine.refine_region(
             api_key="vault-key", region="r", full_text="full tweet",
         )
@@ -106,7 +107,7 @@ async def test_refine_posts_reader_model_without_web_tools():
 @pytest.mark.asyncio
 async def test_refine_http_error_raises_status_error():
     seen: list[dict[str, Any]] = []
-    with _capture(refine, 402, {"error": {"message": "Insufficient credits"}}, seen):
+    with _capture(402, {"error": {"message": "Insufficient credits"}}, seen):
         with pytest.raises(httpx.HTTPStatusError) as ei:
             await refine.refine_region(api_key="k", region="r", full_text="t")
     assert ei.value.response.status_code == 402
@@ -115,7 +116,7 @@ async def test_refine_http_error_raises_status_error():
 @pytest.mark.asyncio
 async def test_preflight_posts_one_token_ping_without_a_system_prompt():
     seen: list[dict[str, Any]] = []
-    with _capture(resolve, 200, {"content": []}, seen):
+    with _capture(200, {"content": []}, seen):
         assert await preflight_llm("vault-key", timeout_seconds=12.0) is None
     req = seen[0]
     assert req["headers"]["x-api-key"] == "vault-key"
