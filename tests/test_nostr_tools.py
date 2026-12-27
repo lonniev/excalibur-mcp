@@ -33,7 +33,7 @@ async def test_publish_nostr_post_needs_no_x():
     params = set(tool.parameters["properties"])
     assert "tweet_url" not in params
     assert {"content", "kind", "title", "summary", "teaser", "hashtags",
-            "canonical_url", "identifier"} <= params
+            "canonical_url", "identifier", "reply_to"} <= params
 
 
 async def test_provision_nostr_agent_nip05_distinguishes_omitted_from_empty(monkeypatch):

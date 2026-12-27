@@ -17,7 +17,9 @@ and how it looks on Nostr with ``nostr`` (``{"kind": 1|30023, "title", "summary"
 "hashtags", "image", "imeta", "canonical_url", "d", "teaser"}``). A doc without
 ``channels`` is the X-only post it always was. Kind-1 notes emit a NIP-92
 ``imeta`` tag when ``doc.nostr.imeta`` is present, and keep the existing ``r``
-image tag.
+image tag. Kind-1 notes (and article teasers) ``p``-tag every readable
+``nostr:npub1…`` / ``nostr:nprofile1…`` mention, and an optional ``reply_to``
+fetches the parent and emits NIP-10 marked ``e``/``p`` tags.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from tollbooth.nostr_publish import (
 )
 
 from excalibur_mcp.nostr_agent import AgentSigner, first_party_status, report_dict
+from excalibur_mcp.nostr_mentions import mention_p_tags, merge_p_tags, resolve_reply
 
 KINDS = (KIND_TEXT_NOTE, KIND_LONG_FORM)
 _TITLE_MAX = 200
@@ -207,6 +210,7 @@ async def publish_note(
     reply_to_pubkey: str | None = None,
     relay_hint: str | None = None,
     imeta: Sequence[Any] | None = None,
+    extra_p_tags: Sequence[Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Sign a kind-1 note as the agent and fan it out to the agent's relays.
 
@@ -214,12 +218,17 @@ async def publish_note(
     is in ``note.relays`` and the first-party relay's in ``first_party_relay``.
     NIP-10 reply tags are attached when ``reply_to_event_id`` is set.
     ``image_urls`` still become ``r`` tags; ``imeta`` adds NIP-92 metadata.
+    Readable ``nostr:npub1…`` / ``nostr:nprofile1…`` mentions become ``p`` tags,
+    merged with ``extra_p_tags`` (the parent's ``p`` tags on a reply).
     """
+    skip = [reply_to_pubkey] if reply_to_pubkey else []
+    p_tags = merge_p_tags(mention_p_tags(content), extra_p_tags or (), skip=skip)
     event = build_note_event(
         signer.secret_hex, content, hashtags=list(hashtags), image_urls=list(image_urls),
         imeta=list(imeta) if imeta else None,
         reply_to_event_id=reply_to_event_id, root_event_id=root_event_id,
         reply_to_pubkey=reply_to_pubkey, relay_hint=relay_hint,
+        extra_tags=p_tags or None,
     )
     report = await publish_event(event, list(signer.relays))
     return {
@@ -265,11 +274,11 @@ async def publish_article(
     that reached none is reported under ``teaser`` without failing the article.
     """
     first_published = int(published_at if published_at is not None else time.time())
-    extra = [["r", canonical_url]] if canonical_url else None
+    extra = ([["r", canonical_url]] if canonical_url else []) + mention_p_tags(markdown)
     article = build_article_event(
         signer.secret_hex, identifier, title, markdown,
         summary=summary, image=image, published_at=first_published,
-        hashtags=list(hashtags), extra_tags=extra,
+        hashtags=list(hashtags), extra_tags=extra or None,
     )
     article_report = await publish_event(article, list(signer.relays))
     naddr = encode_naddr(identifier, signer.pubkey_hex, KIND_LONG_FORM, _pointer_relays(signer))
@@ -290,10 +299,15 @@ async def publish_article(
         return result
 
     address = f"{KIND_LONG_FORM}:{signer.pubkey_hex}:{identifier}"
-    teaser_tags = [["a", address, signer.relays[0]]] + ([["r", canonical_url]] if canonical_url else [])
+    teaser_body = _teaser_text(teaser, summary, title, naddr, canonical_url)
+    teaser_tags = (
+        [["a", address, signer.relays[0]]]
+        + ([["r", canonical_url]] if canonical_url else [])
+        + mention_p_tags(teaser_body)
+    )
     teaser_event = build_note_event(
         signer.secret_hex,
-        _teaser_text(teaser, summary, title, naddr, canonical_url),
+        teaser_body,
         hashtags=list(hashtags),
         extra_tags=teaser_tags,
     )
@@ -313,13 +327,17 @@ async def publish(
     *,
     identifier: str,
     published_at: int | None = None,
+    reply_to: str | None = None,
 ) -> dict[str, Any]:
     """Publish ``text`` in the shape ``options`` (from :func:`options_of`) asks for.
 
     ``identifier`` is the article ``d`` tag unless the options name one. A note
     carries the canonical URL in its text, since a kind-1 has nowhere else a
-    client shows it.
+    client shows it. ``reply_to`` (kind 1 only) fetches the parent and threads
+    the note as a NIP-10 reply.
     """
+    if reply_to and options["kind"] == KIND_LONG_FORM:
+        raise ValueError("reply_to is only valid for kind-1 notes")
     if options["kind"] == KIND_LONG_FORM:
         return await publish_article(
             signer,
@@ -339,11 +357,22 @@ async def publish(
     image_urls = [options["image"]] if options["image"] else []
     if not image_urls and options.get("imeta"):
         image_urls = [options["imeta"]["url"]]
+    reply_kwargs: dict[str, Any] = {}
+    if reply_to:
+        resolved = await resolve_reply(signer, reply_to)
+        reply_kwargs = {
+            "reply_to_event_id": resolved.parent_id,
+            "root_event_id": resolved.root_id,
+            "reply_to_pubkey": resolved.parent_author,
+            "relay_hint": resolved.relay_hint,
+            "extra_p_tags": [list(tag) for tag in resolved.parent_p_tags],
+        }
     return await publish_note(
         signer, content,
         hashtags=options["hashtags"],
         image_urls=image_urls,
         imeta=imeta,
+        **reply_kwargs,
     )
 
 
