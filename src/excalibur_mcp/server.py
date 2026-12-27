@@ -49,6 +49,7 @@ from tollbooth.upstream_payment import upstream_payment_situation
 
 from excalibur_mcp import __version__, pleas
 from excalibur_mcp.config import get_settings
+from excalibur_mcp.llm_upstream import declare_llm_upstream
 
 logger = logging.getLogger(__name__)
 
@@ -403,6 +404,11 @@ tool = register_standard_tools(
     service_name="excalibur-mcp",
     service_version=__version__,
 )
+
+# Pricing Studio reads Layer 1 vendor edges from service_status telemetry.
+# Declare the model-router host at import so the OpenRouter uses edge is
+# present after a recycle, before the next dynamic-block resolve.
+declare_llm_upstream()
 
 
 # ---------------------------------------------------------------------------

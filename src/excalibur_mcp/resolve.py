@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -37,6 +38,7 @@ from tollbooth.llm_route import (
 
 from excalibur_mcp.config import get_settings
 from excalibur_mcp.formatter import to_x_text
+from excalibur_mcp.llm_upstream import record_llm_response
 
 logger = logging.getLogger(__name__)
 
@@ -246,23 +248,35 @@ async def preflight_llm(
     and an empty or thinking-only body — still a 200, which is all this asks.
     """
     route = route_for(api_key)
-    async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-        resp = await client.post(
-            route.endpoint,
-            headers=route.headers(),
-            json={
-                "model": route.model,
-                "max_tokens": 1,
-                "messages": [{"role": "user", "content": "ping"}],
-            },
-        )
-    if resp.status_code == 200:
-        return None
+    t0 = time.perf_counter()
+    data: dict[str, Any] | None = None
     try:
-        body: Any = resp.json()
-    except Exception:  # noqa: BLE001 — a non-JSON error body still carries a status
-        body = None
-    return (resp.status_code, body)
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            resp = await client.post(
+                route.endpoint,
+                headers=route.headers(),
+                json={
+                    "model": route.model,
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "ping"}],
+                },
+            )
+        try:
+            parsed = resp.json()
+        except Exception:  # noqa: BLE001 — a non-JSON body still carries a status
+            parsed = None
+        if isinstance(parsed, dict):
+            data = parsed
+        if resp.status_code == 200:
+            return None
+        return (resp.status_code, data)
+    finally:
+        record_llm_response(
+            endpoint=route.endpoint,
+            duration_s=time.perf_counter() - t0,
+            data=data,
+            model=route.model,
+        )
 
 
 async def resolve_block(
@@ -296,9 +310,23 @@ async def resolve_block(
         bans=bans, allowed_domains=allowed_domains, max_fetches=max_fetches,
         timeout_seconds=timeout_seconds,
     )
-    async with httpx.AsyncClient(timeout=req["timeout"]) as client:
-        resp = await client.post(
-            req["url"], headers=req["headers"], json=req["json"]
+    t0 = time.perf_counter()
+    data: dict[str, Any] | None = None
+    try:
+        async with httpx.AsyncClient(timeout=req["timeout"]) as client:
+            resp = await client.post(
+                req["url"], headers=req["headers"], json=req["json"]
+            )
+        resp.raise_for_status()
+        parsed = resp.json()
+        if isinstance(parsed, dict):
+            data = parsed
+            return extract_resolved_text(parsed)
+        return extract_resolved_text({})
+    finally:
+        record_llm_response(
+            endpoint=str(req["url"]),
+            duration_s=time.perf_counter() - t0,
+            data=data,
+            model=str((req.get("json") or {}).get("model") or ""),
         )
-    resp.raise_for_status()
-    return extract_resolved_text(resp.json())

@@ -214,6 +214,56 @@ async def test_resolve_block_recomposes_build_and_extract():
 
 
 @pytest.mark.asyncio
+async def test_resolve_block_records_openrouter_llm_telemetry():
+    """A successful resolve records OpenRouter on ``llm.by_system`` so
+    Pricing Studio can draw the uses edge from LLM telemetry as well as
+    from the HTTP host map."""
+    from tollbooth import telemetry
+
+    telemetry.reset_for_tests()
+    body = {
+        "content": [{"type": "text", "text": "<post>ok</post>"}],
+        "usage": {"input_tokens": 11, "output_tokens": 3},
+        "model": "x-ai/grok-4.5",
+    }
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return body
+
+    async def fake_post(self, url, **kwargs):
+        return _Resp()
+
+    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+        await resolve_block(api_key="k", prompt="weather now")
+    snap = telemetry.snapshot()
+    assert "openrouter" in snap["llm"]["by_system"]
+    assert snap["llm"]["by_system"]["openrouter"]["input_tokens"] == 11
+    assert snap["llm"]["by_system"]["openrouter"]["output_tokens"] == 3
+    telemetry.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_resolve_block_non_object_json_raises():
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return ["not", "an", "object"]
+
+    async def fake_post(self, url, **kwargs):
+        return _Resp()
+
+    with patch.object(resolve.httpx.AsyncClient, "post", fake_post):
+        with pytest.raises(ValueError):
+            await resolve_block(api_key="k", prompt="weather now")
+
+
+@pytest.mark.asyncio
 async def test_resolve_block_empty_prompt_raises():
     with pytest.raises(ValueError):
         await resolve_block(api_key="k", prompt="   ")

@@ -16,9 +16,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from typing import Any
 
 import httpx
 from tollbooth.llm_route import TIER_READER, build_messages_request, resolve_route
+
+from excalibur_mcp.llm_upstream import record_llm_response
 
 logger = logging.getLogger(__name__)
 
@@ -94,13 +98,25 @@ async def refine_region(
         max_tokens=_MAX_TOKENS,
         timeout_seconds=_TIMEOUT,
     )
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        resp = await client.post(
-            req["url"], headers=req["headers"], json=req["json"],
+    t0 = time.perf_counter()
+    data: dict[str, Any] | None = None
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.post(
+                req["url"], headers=req["headers"], json=req["json"],
+            )
+        resp.raise_for_status()
+        parsed = resp.json()
+        if isinstance(parsed, dict):
+            data = parsed
+        text = "".join(
+            b.get("text", "") for b in (data or {}).get("content", []) if b.get("type") == "text"
         )
-    resp.raise_for_status()
-    data = resp.json()
-    text = "".join(
-        b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
-    )
-    return _parse_suggestions(text)
+        return _parse_suggestions(text)
+    finally:
+        record_llm_response(
+            endpoint=str(req["url"]),
+            duration_s=time.perf_counter() - t0,
+            data=data,
+            model=str((req.get("json") or {}).get("model") or ""),
+        )
