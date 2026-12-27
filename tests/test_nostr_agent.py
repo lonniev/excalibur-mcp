@@ -37,19 +37,38 @@ class _Store:
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
-        self.announcements: list[tuple[str, str | None, str | None]] = []
+        self.announcements: list[tuple[str, str | None, str | None, str | None]] = []
 
     async def get_agent_sealed(self, npub: str) -> dict[str, Any] | None:
         row = self.rows.get(npub)
         return dict(row) if row else None
 
+    async def list_agents_sealed(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.rows.values()]
+
     async def upsert_agent(self, **fields: Any) -> dict[str, Any]:
-        self.rows[fields["npub"]] = dict(fields)
-        return {k: v for k, v in fields.items() if k != "nsec_ciphertext"}
+        stored = dict(fields)
+        prior = self.rows.get(fields["npub"])
+        if prior and prior.get("pubkey_hex") == fields.get("pubkey_hex"):
+            for key in ("profile_event_id", "relay_list_event_id", "dm_relay_list_event_id"):
+                stored.setdefault(key, prior.get(key))
+        self.rows[fields["npub"]] = stored
+        return {k: v for k, v in stored.items() if k != "nsec_ciphertext"}
 
     async def record_announcements(self, npub: str, *, profile_event_id: str | None,
-                                   relay_list_event_id: str | None) -> None:
-        self.announcements.append((npub, profile_event_id, relay_list_event_id))
+                                   relay_list_event_id: str | None,
+                                   dm_relay_list_event_id: str | None = None) -> None:
+        row = self.rows.get(npub)
+        if row is not None:
+            if profile_event_id:
+                row["profile_event_id"] = profile_event_id
+            if relay_list_event_id:
+                row["relay_list_event_id"] = relay_list_event_id
+            if dm_relay_list_event_id:
+                row["dm_relay_list_event_id"] = dm_relay_list_event_id
+        self.announcements.append(
+            (npub, profile_event_id, relay_list_event_id, dm_relay_list_event_id),
+        )
 
 
 class _Relays:
@@ -112,7 +131,7 @@ TAKEN: set[str] = set()
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
-    for name in ("get_agent_sealed", "upsert_agent", "record_announcements"):
+    for name in ("get_agent_sealed", "list_agents_sealed", "upsert_agent", "record_announcements"):
         monkeypatch.setattr(nostr_agent.agents_db, name, getattr(s, name))
     return s
 
@@ -132,6 +151,12 @@ def _relays(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> _Relays:
 
 def _secret_of(store: _Store) -> str:
     return nostr_agent.unseal(_Runtime(), PATRON, store.rows[PATRON]["nsec_ciphertext"])
+
+
+def _by_kind(events: list[dict[str, Any]], kind: int) -> dict[str, Any]:
+    matched = [event for event in events if event["kind"] == kind]
+    assert matched, f"no kind {kind} event in {[e['kind'] for e in events]}"
+    return matched[-1]
 
 
 # -- sealing ---------------------------------------------------------------------
@@ -221,8 +246,10 @@ async def test_provision_mints_seals_and_announces_a_labeled_bot(store, monkeypa
     assert secret not in dumped and "nsec1" not in dumped
     assert PrivateKey.from_hex(secret).bech32() not in dumped
 
-    profile, relay_list = relays.events
-    for event in (profile, relay_list):
+    profile = _by_kind(relays.events, 0)
+    relay_list = _by_kind(relays.events, 10002)
+    dm_relay_list = _by_kind(relays.events, 10050)
+    for event in (profile, relay_list, dm_relay_list):
         assert Event.from_dict(event).verify()
         assert event["pubkey"] == pubkey.hex()
     meta = json.loads(profile["content"])
@@ -235,7 +262,11 @@ async def test_provision_mints_seals_and_announces_a_labeled_bot(store, monkeypa
     assert relay_list["kind"] == 10002
     assert [t[1] for t in relay_list["tags"]] == out["relays"]
     assert relay_list["tags"][0] == ["r", nostr_agent.FIRST_PARTY_RELAY]
-    assert store.announcements == [(PATRON, profile["id"], relay_list["id"])]
+    assert dm_relay_list["kind"] == 10050
+    assert dm_relay_list["content"] == ""
+    assert dm_relay_list["tags"] == [["relay", nostr_agent.FIRST_PARTY_RELAY]]
+    assert store.announcements == [(PATRON, profile["id"], relay_list["id"], dm_relay_list["id"])]
+    assert out["dm_relay_list"]["event_id"] == dm_relay_list["id"]
 
 
 async def test_reprovisioning_keeps_the_key_and_the_unchanged_fields(store, monkeypatch):
@@ -269,8 +300,8 @@ async def test_first_party_refusal_names_the_allowlist_fix(store, monkeypatch):
     assert first["error"] == "blocked: pubkey not in allowlist"
     assert out["agent_pubkey_hex"] in first["hint"]
     assert "allowpubkey" in first["hint"] and "infra/nostr.json" not in first["hint"]
-    # The other relays still carried both announcements.
-    assert out["success"] is True and len(relays.events) == 2
+    # The other relays still carried the announcements.
+    assert out["success"] is True and len(relays.events) == 3
 
 
 async def test_no_relay_accepting_records_no_announcement(store, monkeypatch):
@@ -279,7 +310,8 @@ async def test_no_relay_accepting_records_no_announcement(store, monkeypatch):
     out = await nostr_agent.provision(_Runtime(), PATRON)
     assert out["success"] is False
     assert out["profile"]["accepted"] == 0 and out["relay_list"]["accepted"] == 0
-    assert store.announcements == [(PATRON, None, None)]
+    assert out["dm_relay_list"]["accepted"] == 0
+    assert store.announcements == [(PATRON, None, None, None)]
 
 
 async def test_provision_rejects_bad_input_before_touching_storage(store, monkeypatch):
@@ -312,7 +344,8 @@ async def test_public_identity_carries_no_key_material():
     pubkey = PrivateKey().public_key
     row = {"pubkey_hex": pubkey.hex(), "nip05": None, "display_name": "eXcalibur agent",
            "about": "", "picture": None, "relays": [PRIMAL], "nsec_ciphertext": "sealed",
-           "profile_event_id": "e1", "relay_list_event_id": "e2"}
+           "profile_event_id": "e1", "relay_list_event_id": "e2",
+           "dm_relay_list_event_id": "e3"}
     out = await nostr_agent.public_identity(row)
     assert out["agent_npub"] == pubkey.bech32()
     # Published list: first-party, extras, then the DPYC registry (autouse stub).
@@ -342,7 +375,7 @@ async def test_provision_vouches_before_publishing(store, monkeypatch, vouch):
 
     monkeypatch.setattr(nip86, "allow_pubkey", _allow)
     out = await nostr_agent.provision(_Runtime(), PATRON)
-    assert order[0] == "vouch" and order.count("publish") == 2
+    assert order[0] == "vouch" and order.count("publish") == 3
     assert vouch == [("allowpubkey", out["agent_pubkey_hex"], OPERATOR_HEX)]
     assert out["relay_vouch"]["ok"] is True
     assert out["first_party_relay"]["allowlisted_via"] == "nip86"
@@ -465,7 +498,7 @@ async def test_empty_nip05_clears_it_and_frees_the_name(store, monkeypatch, vouc
     assert out["nip05"] is None
     assert store.rows[PATRON]["nip05"] is None
     assert _sets(vouch) == [(first["agent_pubkey_hex"], "")]
-    assert "nip05" not in json.loads(relays.events[-2]["content"])
+    assert "nip05" not in json.loads(_by_kind(relays.events, 0)["content"])
 
 
 async def test_omitted_nip05_keeps_and_reasserts_the_name(store, monkeypatch, vouch):

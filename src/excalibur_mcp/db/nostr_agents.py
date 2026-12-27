@@ -19,11 +19,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from excalibur_mcp.db.neon import execute, fetchrow
+from excalibur_mcp.db.neon import execute, fetch, fetchrow
 
 _PUBLIC_COLS = (
     "npub, pubkey_hex, nip05, lud16, name, display_name, about, picture, relays, "
-    "profile_event_id, relay_list_event_id, created_at, updated_at"
+    "profile_event_id, relay_list_event_id, dm_relay_list_event_id, created_at, updated_at"
 )
 
 
@@ -59,6 +59,12 @@ async def get_agent_sealed(npub: str) -> dict[str, Any] | None:
     return _shaped(row) if row is not None else None
 
 
+async def list_agents_sealed() -> list[dict[str, Any]]:
+    """Every agent row WITH its sealed key, for the inbox-list refresh."""
+    rows = await fetch(f"SELECT {_PUBLIC_COLS}, nsec_ciphertext FROM nostr_agents")
+    return [_shaped(row) for row in rows]
+
+
 async def upsert_agent(
     *,
     npub: str,
@@ -89,6 +95,8 @@ async def upsert_agent(
         f"THEN cur.profile_event_id END, "
         f"relay_list_event_id = CASE WHEN cur.pubkey_hex = EXCLUDED.pubkey_hex "
         f"THEN cur.relay_list_event_id END, "
+        f"dm_relay_list_event_id = CASE WHEN cur.pubkey_hex = EXCLUDED.pubkey_hex "
+        f"THEN cur.dm_relay_list_event_id END, "
         f"updated_at = NOW() "
         f"RETURNING {_PUBLIC_COLS}",
         npub, pubkey_hex, nsec_ciphertext, nip05, name, display_name, about, picture,
@@ -100,8 +108,9 @@ async def upsert_agent(
 
 async def record_announcements(
     npub: str, *, profile_event_id: str | None, relay_list_event_id: str | None,
+    dm_relay_list_event_id: str | None = None,
 ) -> None:
-    """Remember which kind-0 / kind-10002 events last reached a relay.
+    """Remember which kind-0 / kind-10002 / kind-10050 events last reached a relay.
 
     ``None`` keeps the earlier id, so an announcement no relay accepted never
     erases the record of one that did."""
@@ -109,6 +118,7 @@ async def record_announcements(
         "UPDATE nostr_agents SET "
         "profile_event_id = COALESCE($2, profile_event_id), "
         "relay_list_event_id = COALESCE($3, relay_list_event_id), "
+        "dm_relay_list_event_id = COALESCE($4, dm_relay_list_event_id), "
         "updated_at = NOW() WHERE npub = $1",
-        npub, profile_event_id, relay_list_event_id,
+        npub, profile_event_id, relay_list_event_id, dm_relay_list_event_id,
     )

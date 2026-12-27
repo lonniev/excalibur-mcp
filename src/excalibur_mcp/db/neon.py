@@ -542,11 +542,15 @@ async def _ensure_domain_schema(vault: Any) -> None:
         "relays JSONB NOT NULL DEFAULT '[]'::jsonb, "
         "profile_event_id TEXT, "
         "relay_list_event_id TEXT, "
+        "dm_relay_list_event_id TEXT, "
         "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
         "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
         # The agent's Lightning address (NIP-57 lud16) for receiving zaps; rows
         # created before it existed gain the nullable column here.
         f"ALTER TABLE {t('nostr_agents')} ADD COLUMN IF NOT EXISTS lud16 TEXT",
+        # Kind 10050 (NIP-17 DM inbox relays). Existing agents gain the column
+        # here; a NULL id means the inbox list still needs publishing.
+        f"ALTER TABLE {t('nostr_agents')} ADD COLUMN IF NOT EXISTS dm_relay_list_event_id TEXT",
 
         # Leads once carried the single query that found them first. Move that
         # into one run per (patron, query) and drop the column. Runs once.

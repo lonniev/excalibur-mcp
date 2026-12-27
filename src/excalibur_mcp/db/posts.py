@@ -1092,12 +1092,14 @@ async def mark_sent(
     tweet_url: str | None = None,
     claim_stamp: str | None = None,
     text_cache: str | None = None,
+    title: str | None = None,
 ) -> bool:
     """Record a fire: stamp last_sent_at, set the next status/publish_at, and
     store the posted tweet's URL (COALESCE keeps a prior URL on recurrence).
     A successful fire clears any prior ``last_attempt_reason`` (the hold is over).
     ``text_cache``, when given, is the text exactly as it went out, campaign tags
-    and all, so the sent row reads what was posted.
+    and all, so the sent row reads what was posted. ``title``, when given, is
+    the Posts Manager label for this firing; ``None`` leaves the stored title.
 
     Test-and-set on the caller's claim. ``claim_stamp`` is the ``last_attempt_at``
     the publisher read when it picked the post up — ``claim_for_post`` sets that to
@@ -1114,6 +1116,7 @@ async def mark_sent(
             publish_at           = $4::timestamptz,
             tweet_url            = COALESCE($5, tweet_url),
             text_cache           = COALESCE($7, text_cache),
+            title                = COALESCE($8, title),
             last_attempt_at      = $2::timestamptz,
             last_attempt_reason  = NULL,
             last_attempt_detail  = NULL,
@@ -1130,6 +1133,7 @@ async def mark_sent(
         tweet_url or None,
         claim_stamp,
         text_cache,
+        title or None,
     )
     return row is not None
 
@@ -1142,6 +1146,7 @@ async def create_sent_occurrence(
     sent_at: str,
     template_id: str,
     publish_at: str | None = None,
+    title: str | None = None,
 ) -> None:
     """Record one fired occurrence of a recurring post as its own immutable Sent
     post (a snapshot of the text/doc that went out + that occurrence's X URL).
@@ -1155,10 +1160,11 @@ async def create_sent_occurrence(
     await execute(
         """
         INSERT INTO posts
-            (npub, status, doc, text_cache, publish_at, last_sent_at, tweet_url, template_id)
-        VALUES ($1, 'sent', $2::jsonb, $3, $4::timestamptz, $5::timestamptz, $6, $7::uuid)
+            (npub, status, title, doc, text_cache, publish_at, last_sent_at, tweet_url, template_id)
+        VALUES ($1, 'sent', $2, $3::jsonb, $4, $5::timestamptz, $6::timestamptz, $7, $8::uuid)
         """,
         npub,
+        title or None,
         json.dumps(doc),
         text_cache,
         publish_at,
@@ -1180,6 +1186,7 @@ async def record_occurrence_and_advance(
     next_publish_at: str | None,
     claim_stamp: str | None,
     occurrence_id: str | None = None,
+    title: str | None = None,
 ) -> bool:
     """Snapshot this occurrence AND advance its template — in ONE statement.
 
@@ -1242,9 +1249,9 @@ async def record_occurrence_and_advance(
             RETURNING id
         )
         INSERT INTO posts
-            (id, npub, status, doc, text_cache, publish_at, last_sent_at, tweet_url,
+            (id, npub, status, title, doc, text_cache, publish_at, last_sent_at, tweet_url,
              template_id)
-        SELECT COALESCE($10::uuid, gen_random_uuid()), $2, 'sent', $3::jsonb, $4,
+        SELECT COALESCE($10::uuid, gen_random_uuid()), $2, 'sent', $11, $3::jsonb, $4,
                $7::timestamptz, $6::timestamptz, $5, advanced.id
         FROM advanced
         RETURNING id
@@ -1259,6 +1266,7 @@ async def record_occurrence_and_advance(
         next_publish_at,
         claim_stamp,
         occurrence_id,
+        title or None,
     )
     return row is not None
 

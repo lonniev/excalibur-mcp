@@ -82,6 +82,16 @@ def _stub_recovery():
 
 
 @pytest.fixture(autouse=True)
+def _stub_dm_inbox_refresh():
+    """Kind 10050 refresh talks to Neon and relays; keep ticks off both."""
+    with patch(
+        "excalibur_mcp.nostr_agent.refresh_missing_dm_inboxes",
+        AsyncMock(return_value={"refreshed": [], "skipped": [], "failed": []}),
+    ) as m:
+        yield m
+
+
+@pytest.fixture(autouse=True)
 def _stub_harvest():
     """Phase 3 (metrics harvest) is a no-op unless a test opts in — keeps ticks
     off Neon and off patron OAuth while asserting post/resolve behaviour."""

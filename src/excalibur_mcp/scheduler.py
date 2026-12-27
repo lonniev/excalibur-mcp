@@ -191,6 +191,12 @@ async def process_due_posts(runtime: Any) -> dict[str, Any]:
     # reaching X, and everything ambiguous is paused for a human.
     recovered: dict[str, Any] = {}
     try:
+        from excalibur_mcp.nostr_agent import refresh_missing_dm_inboxes
+
+        await refresh_missing_dm_inboxes(runtime)
+    except Exception:  # noqa: BLE001 — inbox refresh must never sink a tick
+        logger.exception("scheduler: Nostr agent DM inbox refresh failed")
+    try:
         recovered = await posts_db.recover_orphaned_sends()
         recovered["exhausted"] = await posts_db.pause_exhausted_firings(
             (now + timedelta(seconds=RESOLVE_LEAD_SECONDS)).isoformat(),
