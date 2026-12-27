@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastmcp import FastMCP
@@ -50,11 +52,25 @@ from excalibur_mcp.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+
+@asynccontextmanager
+async def _lifespan(_app: FastMCP) -> AsyncIterator[None]:
+    """On boot, publish kind 10050 for any agent that still lacks a DM inbox list."""
+    try:
+        from excalibur_mcp.nostr_agent import refresh_missing_dm_inboxes
+
+        await refresh_missing_dm_inboxes(runtime)
+    except Exception:  # noqa: BLE001 — a missed inbox list must not keep the MCP down
+        logger.exception("startup: Nostr agent DM inbox refresh failed")
+    yield
+
+
 mcp = FastMCP(
     "excalibur-mcp",
     version=__version__,
     website_url="https://excalibur.tollbooth-dpyc.com",
     icons=[Icon(src="https://tollbooth-dpyc.com/dpyc-logo.png", mimeType="image/png")],
+    lifespan=_lifespan,
     instructions=(
         "eXcalibur MCP — AI agent access to X (Twitter) posting, "
         "monetized via DPYC Tollbooth Lightning micropayments.\n\n"
@@ -681,11 +697,12 @@ async def provision_nostr_agent(
     rest. Its kind-0 profile is marked as a bot (NIP-24 ``bot: true``) and its
     ``about`` always says it posts on behalf of your npub. Its NIP-65 relay list
     (kind 10002) puts wss://relay.tollbooth-dpyc.org first, then your own
-    relays, then the DPYC relay set. Follow it from your own npub, repost it, or
-    quote it.
+    relays, then the DPYC relay set. Its NIP-17 DM inbox list (kind 10050)
+    names that same first-party relay so clients such as 0xchat can find where
+    to send it messages. Follow it from your own npub, repost it, or quote it.
 
-    Calling again keeps the same key and republishes the profile and relay list
-    with whatever you changed (an empty argument keeps the stored value,
+    Calling again keeps the same key and republishes the profile, relay list,
+    and DM inbox list with whatever you changed (an empty argument keeps the stored value,
     except ``nip05`` and ``lud16``: omit them to keep the stored value, pass "" to clear it).
     ``rotate=true`` mints a NEW key and revokes the old one on the first-party relay.
 
@@ -730,7 +747,7 @@ async def get_nostr_agent(npub: PatronNpub = "") -> dict:
 
     Returns ``{provisioned: true, agent_npub, agent_pubkey_hex, nip05, lud16,
     display_name, about, picture, relays, extra_relays, profile_event_id,
-    relay_list_event_id}`` or ``{provisioned: false}`` before
+    relay_list_event_id, dm_relay_list_event_id}`` or ``{provisioned: false}`` before
     ``provision_nostr_agent`` has run. ``relays`` is the published list
     (first-party, extras, DPYC registry). Never returns key material.
     """

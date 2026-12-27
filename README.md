@@ -117,7 +117,7 @@ labeled bot keypair per patron, minted by eXcalibur, stored only as ciphertext
 
 | Tool | Description |
 |------|-------------|
-| `provision_nostr_agent` | Create or refresh your agent: publishes its kind-0 profile (NIP-24 `bot: true`, optional NIP-05, an `about` that names your npub) and its NIP-65 relay list with `wss://relay.tollbooth-dpyc.org` first. Returns `agent_npub` and `agent_pubkey_hex` |
+| `provision_nostr_agent` | Create or refresh your agent: publishes its kind-0 profile (NIP-24 `bot: true`, optional NIP-05, an `about` that names your npub), its NIP-65 relay list with `wss://relay.tollbooth-dpyc.org` first, and its NIP-17 kind 10050 DM inbox list naming that relay. Returns `agent_npub` and `agent_pubkey_hex` |
 | `get_nostr_agent` | Read your agent's public identity (free) |
 | `publish_nostr_post` | Publish a kind-1 note, or a NIP-23 kind-30023 article plus a kind-1 teaser that embeds it (`nostr:naddr1…` and an `a` tag). Returns `event_id`, `nevent`, `naddr`, and every relay's answer |
 | `upload_media` | Upload a JPEG/PNG/GIF/WebP image to a public Blossom server (BUD-02) signed by your Nostr agent, and optionally attach it to a stored post |

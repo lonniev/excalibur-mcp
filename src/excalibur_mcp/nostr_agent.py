@@ -16,6 +16,9 @@ sign, inside this process, and is never returned, logged, or put in a repr.
 
 Event construction and relay fan-out are wheel work (``tollbooth.nostr_publish``);
 this module keeps only the domain part — whose key, which label, which relays.
+The wheel currently builds kind 0 and kind 10002; the NIP-17 kind 10050 DM
+inbox list is signed here with the same pynostr primitive the wheel uses, until
+the SDK grows a shared builder.
 """
 
 from __future__ import annotations
@@ -39,7 +42,12 @@ from excalibur_mcp.db import nostr_agents as agents_db
 
 # The DPYC first-party relay. Always first in an agent's relay list and in every
 # publish, because it is the one relay whose availability the DPYC controls.
+# It is also the NIP-17 DM inbox: Secure Courier and patron proof/grant replies
+# rendezvous here, so kind 10050 advertises this URL.
 FIRST_PARTY_RELAY = "wss://relay.tollbooth-dpyc.org"
+
+# NIP-17 DM inbox relays (kind 10050). Replaceable, empty content, ``relay`` tags.
+KIND_DM_RELAYS = 10050
 
 AGENT_NAME = "excalibur-agent"
 DEFAULT_DISPLAY_NAME = "eXcalibur agent"
@@ -205,6 +213,40 @@ async def publish_relays(extra: Sequence[str] = ()) -> list[str]:
     return _unique([FIRST_PARTY_RELAY, *extra, *registry])
 
 
+def dm_inbox_relays() -> list[str]:
+    """Relays a NIP-17 client should send this agent's DMs to.
+
+    There is no separate DM-relay setting: the pinned first-party relay is the
+    inbox Secure Courier already listens on.
+    """
+    return [FIRST_PARTY_RELAY]
+
+
+def build_dm_relay_list_event(secret_hex: str, relays: Sequence[str] | None = None) -> dict[str, Any]:
+    """Build and sign a NIP-17 kind-10050 DM inbox relay list.
+
+    ``tollbooth.nostr_publish`` has builders for kind 0 and kind 10002 only, so
+    this signs with the same pynostr primitive the wheel uses.
+    """
+    from pynostr.event import Event
+
+    inbox = _unique(list(relays) if relays is not None else dm_inbox_relays())
+    if not inbox:
+        raise ValueError("DM inbox relay list is empty")
+    key = load_private_key(secret_hex)
+    event = Event(
+        kind=KIND_DM_RELAYS,
+        content="",
+        tags=[["relay", url] for url in inbox],
+        pubkey=key.public_key.hex(),
+    )
+    event.sign(key.hex())
+    signed = event.to_dict()
+    if not isinstance(signed, dict):
+        raise RuntimeError("signed kind 10050 event is not a dict")
+    return signed
+
+
 # -- reporting -------------------------------------------------------------------
 
 def report_dict(report: PublishReport) -> dict[str, Any]:
@@ -365,8 +407,9 @@ async def provision(
     """Create (or refresh) the patron's agent and announce it on Nostr.
 
     Idempotent: a second call keeps the same key and only republishes the
-    profile and relay list with whatever fields changed. ``rotate=True`` mints a
-    new key and revokes the old one on the first-party relay.
+    profile, NIP-65 relay list, and NIP-17 DM inbox list with whatever fields
+    changed. ``rotate=True`` mints a new key and revokes the old one on the
+    first-party relay.
 
     ``nip05=None`` keeps the stored NIP-05; ``nip05=""`` clears it. ``lud16``
     (the Lightning address readers zap, published in the kind-0 profile) follows
@@ -440,13 +483,17 @@ async def provision(
         extra={"lud16": row["lud16"]} if row.get("lud16") else None,
     )
     relay_list = build_relay_list_event(secret_hex, relay_urls)
-    profile_report, list_report = await asyncio.gather(
-        publish_event(profile, relay_urls), publish_event(relay_list, relay_urls),
+    dm_relay_list = build_dm_relay_list_event(secret_hex)
+    profile_report, list_report, dm_report = await asyncio.gather(
+        publish_event(profile, relay_urls),
+        publish_event(relay_list, relay_urls),
+        publish_event(dm_relay_list, relay_urls),
     )
     await agents_db.record_announcements(
         patron_npub,
         profile_event_id=profile_report.event_id if profile_report.any_ok else None,
         relay_list_event_id=list_report.event_id if list_report.any_ok else None,
+        dm_relay_list_event_id=dm_report.event_id if dm_report.any_ok else None,
     )
     return {
         "success": profile_report.any_ok and list_report.any_ok,
@@ -461,6 +508,7 @@ async def provision(
         "rotated": bool(rotate and not created),
         "profile": report_dict(profile_report),
         "relay_list": report_dict(list_report),
+        "dm_relay_list": report_dict(dm_report),
         "first_party_relay": first_party_status(profile_report, pubkey_hex, relay_vouch),
         "relay_vouch": relay_vouch,
         **({"old_key_revoked": old_key_revoked} if old_key_revoked is not None else {}),
@@ -490,6 +538,7 @@ async def public_identity(row: dict[str, Any]) -> dict[str, Any]:
         "extra_relays": extra,
         "profile_event_id": row.get("profile_event_id"),
         "relay_list_event_id": row.get("relay_list_event_id"),
+        "dm_relay_list_event_id": row.get("dm_relay_list_event_id"),
     }
 
 
@@ -505,3 +554,54 @@ async def load_signer(runtime: Any, patron_npub: str) -> AgentSigner | None:
         relays=tuple(await publish_relays(row["relays"])),
         secret_hex=unseal(runtime, patron_npub, row["nsec_ciphertext"]),
     )
+
+
+async def publish_dm_inbox(runtime: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """Sign and publish this agent's kind 10050 if it is missing.
+
+    Idempotent: a stored ``dm_relay_list_event_id`` means a relay already
+    accepted the inbox list, so this returns without talking to a relay.
+    """
+    if row.get("dm_relay_list_event_id"):
+        return {"published": False, "reason": "already_announced",
+                "event_id": row["dm_relay_list_event_id"]}
+    patron_npub = str(row["npub"])
+    secret_hex = unseal(runtime, patron_npub, row["nsec_ciphertext"])
+    event = build_dm_relay_list_event(secret_hex)
+    relay_urls = await publish_relays(row.get("relays") or [])
+    report = await publish_event(event, relay_urls)
+    if report.any_ok:
+        await agents_db.record_announcements(
+            patron_npub,
+            profile_event_id=None,
+            relay_list_event_id=None,
+            dm_relay_list_event_id=report.event_id,
+        )
+    return {"published": report.any_ok, "event_id": report.event_id,
+            "dm_relay_list": report_dict(report)}
+
+
+async def refresh_missing_dm_inboxes(runtime: Any) -> dict[str, Any]:
+    """Publish kind 10050 for every agent that does not yet have one.
+
+    Called from process startup and from the scheduler tick. Agents that
+    already recorded an accepted inbox list are left alone, so a quiet
+    refresh does not republish on every request.
+    """
+    refreshed: list[str] = []
+    skipped: list[str] = []
+    failed: list[dict[str, str]] = []
+    for row in await agents_db.list_agents_sealed():
+        npub = str(row.get("npub") or "")
+        try:
+            out = await publish_dm_inbox(runtime, row)
+        except Exception as exc:  # noqa: BLE001 — one agent must not stop the rest
+            failed.append({"npub": npub, "error": str(exc) or type(exc).__name__})
+            continue
+        if out.get("reason") == "already_announced":
+            skipped.append(npub)
+        elif out.get("published"):
+            refreshed.append(npub)
+        else:
+            failed.append({"npub": npub, "error": "no relay accepted the kind 10050"})
+    return {"refreshed": refreshed, "skipped": skipped, "failed": failed}

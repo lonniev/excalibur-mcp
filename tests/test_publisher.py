@@ -176,6 +176,7 @@ async def test_recurring_publication_snapshots_occurrence_and_advances(_stub_rec
     assert occ.await_args.kwargs["tweet_url"] == url
     assert occ.await_args.kwargs["npub"] == NPUB
     assert occ.await_args.kwargs["template_id"] == "p1"
+    assert occ.await_args.kwargs["title"].startswith("p1 — ")
     # …fenced by the claim we were handed, so a re-claim invalidates our write.
     assert occ.await_args.kwargs["claim_stamp"] == "2026-07-30 20:30:20+00"
     rt.rollback_debit.assert_not_awaited()
@@ -198,6 +199,50 @@ async def test_one_shot_publication_marks_row_sent_with_url():
     occ.assert_not_called()  # one-shot leaves no separate occurrence
     assert mark.await_args.args[2] == "sent"
     assert mark.await_args.args[4] == url
+    assert mark.await_args.kwargs["title"].startswith("p1 — ")
+
+
+@pytest.mark.asyncio
+async def test_recurring_publication_titles_the_occurrence_from_the_template():
+    rt = _runtime()
+    url = "https://x.com/i/status/tw-title"
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "tw-title", "tweet_url": url}))
+    with _claimed(title="Launch thread", publish_at="2026-12-27T11:40:25+00:00",
+                  doc={"blocks": []}), \
+         patch.object(publisher.posts_db, "record_occurrence_and_advance",
+                      AsyncMock(return_value=True)) as occ, \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted"
+    assert occ.await_args.kwargs["title"] == "Launch thread — 2026-12-27"
+
+
+@pytest.mark.asyncio
+async def test_one_shot_publication_titles_the_sent_row_from_the_template():
+    rt = _runtime()
+    url = "https://x.com/i/status/tw-once"
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "tw-once", "tweet_url": url}))
+    with _claimed(recurrence=None, cease_at=None, title="One shot",
+                  publish_at="2026-12-27T09:00:00+00:00"), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)) as mark, \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted"
+    assert mark.await_args.kwargs["title"] == "One shot — 2026-12-27"
+
+
+@pytest.mark.asyncio
+async def test_untitled_template_falls_back_to_its_id_in_the_firing_title():
+    rt = _runtime()
+    url = "https://x.com/i/status/tw-fallback"
+    client = SimpleNamespace(post_tweet=AsyncMock(return_value={"tweet_id": "tw-fallback", "tweet_url": url}))
+    with _claimed(recurrence=None, cease_at=None, title="",
+                  publish_at="2026-12-27T09:00:00+00:00"), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)) as mark, \
+         patch("excalibur_mcp.server._resolve_x_client", AsyncMock(return_value=(client, None))):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted"
+    assert mark.await_args.kwargs["title"] == "p1 — 2026-12-27"
 
 
 # ---------------------------------------------------------------------------

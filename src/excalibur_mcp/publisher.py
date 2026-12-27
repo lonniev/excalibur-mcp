@@ -45,6 +45,33 @@ from excalibur_mcp.utm import owner_hosts, tag_links
 
 logger = logging.getLogger(__name__)
 
+# Posts Manager titles are bounded the same way the create/update tools bound them.
+_TITLE_MAX = 200
+_TITLE_DATE_SEP = " — "
+
+
+def fired_post_title(row: dict[str, Any]) -> str:
+    """Internal Posts Manager title for a scheduler firing.
+
+    ``"<template title> — YYYY-MM-DD"``, with the date taken from the scheduled
+    send time. An untitled template falls back to its id. The published body on
+    X/Nostr is unchanged — this label never leaves storage.
+    """
+    base = str(row.get("title") or "").strip() or str(row.get("post_id") or "post")
+    when = row.get("publish_at")
+    if isinstance(when, datetime):
+        slot = when
+    else:
+        slot = _parse_iso(when) or _now()
+    if slot.tzinfo is None:
+        slot = slot.replace(tzinfo=timezone.utc)
+    day = slot.astimezone(timezone.utc).date().isoformat()
+    suffix = f"{_TITLE_DATE_SEP}{day}"
+    if len(base) + len(suffix) > _TITLE_MAX:
+        base = base[: max(0, _TITLE_MAX - len(suffix))]
+    return f"{base}{suffix}"
+
+
 # A 402 is the owner's own X developer subscription lapsing — a billing matter at
 # X that no retry can fix, so it pauses.
 #
@@ -687,6 +714,7 @@ async def _record_send(
     row: dict[str, Any], *, post_id: str, next_status: str, next_publish: datetime | None,
     occurrence_id: str | None, occurrence_doc: dict[str, Any], text: str,
     tweet_url: str | None, sent_at: datetime, claim_stamp: str | None,
+    title: str | None = None,
 ) -> bool:
     """Stamp the fire and reschedule (or retire past cease_at). ``False`` means
     the claim was taken while we worked and nothing was written.
@@ -705,11 +733,11 @@ async def _record_send(
             tweet_url=tweet_url, sent_at=sent_at.isoformat(),
             occurrence_publish_at=str(row.get("publish_at")) if row.get("publish_at") else None,
             next_publish_at=next_publish.isoformat() if next_publish else None,
-            claim_stamp=claim_stamp,
+            claim_stamp=claim_stamp, title=title,
         ))
     return bool(await posts_db.mark_sent(
         post_id, sent_at.isoformat(), "sent", None, tweet_url,
-        claim_stamp=claim_stamp, text_cache=text,
+        claim_stamp=claim_stamp, text_cache=text, title=title,
     ))
 
 
@@ -797,6 +825,7 @@ async def _publish_nostr_only(
         row, post_id=post_id, next_status=next_status, next_publish=next_publish,
         occurrence_id=occurrence_id, occurrence_doc=occurrence_doc, text=text,
         tweet_url=None, sent_at=_now(), claim_stamp=claim_stamp,
+        title=fired_post_title(row),
     )
     if not held:
         logger.error(
@@ -1071,6 +1100,7 @@ async def publish_one(runtime: Any, post_id: str) -> dict[str, Any]:
         row, post_id=post_id, next_status=next_status, next_publish=next_publish,
         occurrence_id=occurrence_id, occurrence_doc=occurrence_doc, text=text,
         tweet_url=tweet_url, sent_at=sent_at, claim_stamp=claim_stamp,
+        title=fired_post_title(row),
     )
 
     if not held:

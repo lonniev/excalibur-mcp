@@ -159,6 +159,8 @@ async def test_occurrence_and_advance_are_one_statement():
     assert "FROM advanced" in q
     # …and it is fenced on the claim, so a stolen post yields no row at all.
     assert "status = 'sending' AND last_attempt_at = $9::timestamptz" in q
+    insert = q.split("INSERT INTO posts", 1)[1]
+    assert "title" in insert
 
 
 @pytest.mark.asyncio
@@ -715,6 +717,7 @@ async def test_create_sent_occurrence_backlinks_template():
         )
     assert "template_id" in captured["query"]
     assert captured["args"][-1] == "tmpl1"
+    assert "title" in captured["query"]
 
 
 @pytest.mark.asyncio

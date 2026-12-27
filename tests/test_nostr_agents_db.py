@@ -67,6 +67,7 @@ async def test_upsert_is_one_row_per_patron_and_a_new_key_drops_old_announcement
     assert "ON CONFLICT (npub) DO UPDATE" in q
     assert "RETURNING" in q and "RETURNING npub" in q and "nsec_ciphertext FROM" not in q
     assert "CASE WHEN cur.pubkey_hex = EXCLUDED.pubkey_hex THEN cur.profile_event_id END" in q
+    assert "CASE WHEN cur.pubkey_hex = EXCLUDED.pubkey_hex THEN cur.dm_relay_list_event_id END" in q
     assert captured["args"][:3] == (NPUB, PUB, "sealed")
     assert json.loads(captured["args"][-2]) == ["wss://nos.lol"]
     assert captured["args"][-1] is None  # lud16 defaults to unset
@@ -80,7 +81,8 @@ async def test_record_announcements_never_erases_an_accepted_id():
         await agents_db.record_announcements(NPUB, profile_event_id="e0", relay_list_event_id=None)
     assert "COALESCE($2, profile_event_id)" in captured["query"]
     assert "COALESCE($3, relay_list_event_id)" in captured["query"]
-    assert captured["args"] == (NPUB, "e0", None)
+    assert "COALESCE($4, dm_relay_list_event_id)" in captured["query"]
+    assert captured["args"] == (NPUB, "e0", None, None)
 
 
 @pytest.mark.asyncio
@@ -115,6 +117,8 @@ async def test_schema_adds_the_agent_table_and_nostr_columns_idempotently():
     assert "npub TEXT PRIMARY KEY" in agents
     assert "pubkey_hex TEXT NOT NULL UNIQUE" in agents
     assert "nsec_ciphertext TEXT NOT NULL" in agents
+    assert "dm_relay_list_event_id TEXT" in agents
+    assert "ALTER TABLE s.nostr_agents ADD COLUMN IF NOT EXISTS dm_relay_list_event_id TEXT" in ddl
     for col in ("nostr_event_id TEXT", "nostr_naddr TEXT", "nostr_published_at TIMESTAMPTZ",
                 "nostr_relays JSONB"):
         assert f"ALTER TABLE s.posts ADD COLUMN IF NOT EXISTS {col}" in ddl
