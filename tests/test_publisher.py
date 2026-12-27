@@ -1538,3 +1538,44 @@ async def test_a_nostr_only_post_whose_claim_moved_mid_publish_says_so():
     assert out["nostr_post"]["event_id"] == "a" * 64
     stamp.assert_not_awaited()
 
+
+@pytest.mark.asyncio
+async def test_a_scheduled_nostr_note_p_tags_npub_mentions():
+    """Template posts go through nostr_post.publish, so mentions get p tags."""
+    from pynostr.event import Event
+    from tollbooth.nostr_publish import PublishReport, RelayResult
+    from tollbooth.npub import npub_to_hex
+
+    mentioned = "npub1m5dg2mxv6mlckptk90fh79c2dngjaesh6exvhvz64ysmhphh6rxst97cw7"
+    text = f"scheduled hello nostr:{mentioned}"
+    doc = {
+        "channels": {"x": False, "nostr": True},
+        "nostr": {"kind": 1, "hashtags": ["nostr"]},
+        "blocks": [{"text": text, "flags": []}],
+        "utm": False,
+    }
+    events: list[dict] = []
+
+    async def fake_publish(event, relays, *a, **k):
+        events.append(event)
+        results = tuple(RelayResult(relay=url, ok=True, message="", error=None) for url in relays)
+        return PublishReport(
+            event_id=event["id"], relays=results, succeeded_count=len(results),
+            failed_count=0, any_ok=True,
+        )
+
+    rt = _runtime()
+    signer = _signer()
+    with _claimed(doc=doc, recurrence=None, cease_at=None, text_cache=text, npub=NPUB), \
+         patch.object(publisher.nostr_agent, "load_signer", AsyncMock(return_value=signer)), \
+         patch("excalibur_mcp.nostr_post.publish_event", fake_publish), \
+         patch.object(publisher.posts_db, "mark_sent", AsyncMock(return_value=True)), \
+         patch.object(publisher.posts_db, "record_nostr_publication", AsyncMock()), \
+         patch.object(publisher, "_schedule_nostr_harvest", AsyncMock()):
+        out = await publisher.publish_one(rt, "p1")
+    assert out["outcome"] == "posted"
+    (note,) = events
+    assert Event.from_dict(note).verify()
+    assert ["p", npub_to_hex(mentioned)] in note["tags"]
+    assert ["t", "nostr"] in note["tags"]
+

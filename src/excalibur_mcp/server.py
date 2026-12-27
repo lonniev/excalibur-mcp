@@ -202,9 +202,10 @@ _DOMAIN_TOOLS = [
                  intent="Read your Nostr agent's public identity (npub, hex pubkey, NIP-05, relays)"),
     # A post published on Nostr by the patron's agent — a kind-1 note, or a
     # kind-30023 article plus its kind-1 teaser. Needs nothing from X.
+    # Kind-1 notes p-tag NIP-21 mentions; reply_to threads a NIP-10 reply.
     ToolIdentity(tool_id=capability_uuid("publish_nostr_post"), capability="publish_nostr_post", category="write",
                  title="Publish a Nostr post", behavior=CREATES_REMOTE,
-                 intent="Publish a Nostr note or long-form article (with teaser) signed by your Nostr agent",
+                 intent="Publish a Nostr note or long-form article (with teaser) signed by your Nostr agent, including mentions and replies",
                  pricing_hint_type="flat", pricing_hint_value=5),
     ToolIdentity(tool_id=capability_uuid("upload_media"), capability="upload_media", category="write",
                  title="Upload an image", behavior=CREATES,
@@ -770,6 +771,7 @@ async def publish_nostr_post(
     image_url: str = "",
     canonical_url: str = "",
     identifier: str = "",
+    reply_to: str = "",
     npub: PatronNpub = "",
 ) -> dict:
     """Publish a post on Nostr, signed by YOUR Nostr agent — no X involved.
@@ -779,6 +781,11 @@ async def publish_nostr_post(
 
     - ``kind=1``: a note. ``canonical_url`` is appended to the text when the
       text does not already carry it; ``image_url`` rides as an ``r`` tag.
+      Every readable ``nostr:npub1…`` / ``nostr:nprofile1…`` mention becomes a
+      ``p`` tag. ``reply_to`` (``note1…``, ``nevent1…``, or 64-char hex) fetches
+      the parent and emits NIP-10 marked ``e`` tags plus the parent's ``p`` tags.
+      If the parent cannot be fetched the publish is refused — hex alone is not
+      enough to tell a top-level note from a reply.
     - ``kind=30023``: a NIP-23 long-form article (markdown ``content``) with
       ``title`` (default: the first line), ``summary``, ``published_at``, ``t``
       hashtags, ``image``, and the canonical URL as an ``r`` tag — then a kind-1
@@ -791,7 +798,8 @@ async def publish_nostr_post(
     teaser), ``naddr`` (articles), every relay's accept/reject, and
     ``first_party_relay`` — with the allowlist fix when that relay refused.
     Succeeds if at least one relay took the main event; the fare is refunded
-    otherwise, and when no agent is provisioned yet.
+    otherwise, when no agent is provisioned yet, and when a reply parent cannot
+    be fetched.
 
     Args:
         content: The note text, or the article's markdown body.
@@ -803,10 +811,12 @@ async def publish_nostr_post(
         image_url: Optional image URL.
         canonical_url: Optional web URL of the same piece.
         identifier: Article ``d`` tag (kind 30023); default a new UUID.
+        reply_to: Kind-1 parent as ``note1…``, ``nevent1…``, or 64-char hex.
     """
     import uuid
 
     from excalibur_mcp import nostr_agent, nostr_post
+    from excalibur_mcp.nostr_mentions import ReplyParentUnavailableError
 
     tool_id = capability_uuid("publish_nostr_post")
     if not content.strip():
@@ -824,9 +834,18 @@ async def publish_nostr_post(
             "error_code": "nostr_agent_unprovisioned",
             "error": "No Nostr agent yet. Call provision_nostr_agent first.",
         }
-    result = await nostr_post.publish(
-        signer, content.strip(), options, identifier=str(uuid.uuid4()),
-    )
+    try:
+        result = await nostr_post.publish(
+            signer, content.strip(), options, identifier=str(uuid.uuid4()),
+            reply_to=reply_to.strip() or None,
+        )
+    except ReplyParentUnavailableError as exc:
+        await runtime.rollback_debit(tool_id, npub)
+        return {
+            "success": False,
+            "error_code": "nostr_reply_parent_unavailable",
+            "error": str(exc),
+        }
     if not result["success"]:
         await runtime.rollback_debit(tool_id, npub)
         return result
