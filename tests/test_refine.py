@@ -1,5 +1,7 @@
 """Tests for the server-side refine helper (prompt + suggestion parsing)."""
 
+import pytest
+
 from excalibur_mcp.refine import _build_prompt, _parse_suggestions
 
 
@@ -34,6 +36,43 @@ def test_prompt_includes_voice_and_bans():
     assert "the region" in user
     assert "the full tweet" in user
     assert "make it punchy" in user
+
+
+@pytest.mark.asyncio
+async def test_refine_region_records_openrouter_llm_telemetry():
+    from unittest.mock import patch
+
+    from tollbooth import telemetry
+
+    from excalibur_mcp import refine
+
+    telemetry.reset_for_tests()
+    body = {
+        "content": [{"type": "text", "text": '["one", "two", "three"]'}],
+        "usage": {"input_tokens": 8, "output_tokens": 4},
+        "model": "x-ai/grok-4.3",
+    }
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return body
+
+    async def fake_post(self, url, **kwargs):
+        return _Resp()
+
+    with patch("tollbooth.llm_call.httpx.AsyncClient.post", fake_post):
+        out = await refine.refine_region(
+            api_key="k", region="r", full_text="full tweet",
+        )
+    assert out == ["one", "two", "three"]
+    snap = telemetry.snapshot()
+    assert snap["llm"]["by_system"]["openrouter"]["input_tokens"] == 8
+    telemetry.reset_for_tests()
 
 
 def test_prompt_default_instruction_when_blank():

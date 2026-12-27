@@ -31,6 +31,7 @@ from tollbooth.oauth_config import OAuthProviderConfig
 from tollbooth.oauth_situation import OAuthSituation
 from tollbooth.params import PatronNpub
 from tollbooth.runtime import OperatorRuntime, register_standard_tools
+from tollbooth.telemetry import declare_llm_endpoint
 from tollbooth.tool_identity import (
     CREATES,
     CREATES_REMOTE,
@@ -403,6 +404,11 @@ tool = register_standard_tools(
     service_name="excalibur-mcp",
     service_version=__version__,
 )
+
+# Pricing Studio reads Layer 1 vendor edges from service_status telemetry.
+# Declare the model-router host at import so the OpenRouter uses edge is
+# present after a recycle, before the next dynamic-block resolve.
+declare_llm_endpoint()
 
 
 # ---------------------------------------------------------------------------
