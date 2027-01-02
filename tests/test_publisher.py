@@ -109,7 +109,8 @@ def test_next_state_past_cease_retires():
 
 def test_next_state_reschedules_within_cease():
     d = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    status, nxt = publisher._next_state(d, {"freq": "daily", "interval": 1}, "2026-12-31T00:00:00+00:00")
+    status, nxt = publisher._next_state(
+        d, {"freq": "daily", "interval": 1}, "2026-12-31T00:00:00+00:00", now=d)
     assert status == "scheduled" and nxt is not None
 
 
@@ -136,8 +137,11 @@ def _dynamic_runtime():
 
 
 def _row(**over):
+    # Publishing reads the real clock, so a fixed cease date would one day pass
+    # and quietly turn this recurring post into a finished one.
+    cease_at = (datetime.now(timezone.utc) + timedelta(days=365)).isoformat()
     row = {"post_id": "p1", "npub": NPUB, "text_cache": "hello world",
-           "recurrence": {"freq": "daily", "interval": 1}, "cease_at": "2026-12-31T00:00:00+00:00"}
+           "recurrence": {"freq": "daily", "interval": 1}, "cease_at": cease_at}
     row.update(over)
     return row
 

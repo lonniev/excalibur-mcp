@@ -127,7 +127,7 @@ async def test_schema_adds_the_agent_table_and_nostr_columns_idempotently():
 def test_qualify_prefixes_the_agent_table(monkeypatch):
     vault = MagicMock()
     vault._t = lambda name: f"s.{name}"
-    monkeypatch.setattr(neon, "_vault", vault)
+    monkeypatch.setattr(neon._db, "_vault", vault)
     assert neon._qualify("SELECT 1 FROM nostr_agents WHERE npub = $1") == (
         "SELECT 1 FROM s.nostr_agents WHERE npub = $1"
     )
